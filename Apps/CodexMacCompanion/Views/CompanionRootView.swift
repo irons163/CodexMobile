@@ -152,6 +152,12 @@ struct CompanionRootView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            if let statusDetail = helperService.statusDetail {
+                Text(statusDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             if let message = helperService.lastMessage {
                 Text(message)
                     .font(.caption)

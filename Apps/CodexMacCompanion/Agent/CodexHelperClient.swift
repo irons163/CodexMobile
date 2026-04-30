@@ -13,6 +13,7 @@ final class CodexHelperServiceController {
     private let service = SMAppService.agent(plistName: CodexHelperServiceDefinition.plistName)
 
     private(set) var statusText = "Unknown"
+    private(set) var statusDetail: String?
     private(set) var lastMessage: String?
 
     init() {
@@ -20,7 +21,10 @@ final class CodexHelperServiceController {
     }
 
     func refresh() {
-        statusText = Self.describe(service.status)
+        let status = service.status
+        let plistExists = Self.bundledPlistExists()
+        statusText = Self.describe(status, bundledPlistExists: plistExists)
+        statusDetail = Self.detail(for: status, bundledPlistExists: plistExists)
     }
 
     func register() {
@@ -43,7 +47,16 @@ final class CodexHelperServiceController {
         refresh()
     }
 
-    private static func describe(_ status: SMAppService.Status) -> String {
+    private static func bundledPlistExists() -> Bool {
+        let plistURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents")
+            .appendingPathComponent("Library")
+            .appendingPathComponent("LaunchAgents")
+            .appendingPathComponent(CodexHelperServiceDefinition.plistName)
+        return FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    private static func describe(_ status: SMAppService.Status, bundledPlistExists: Bool) -> String {
         switch status {
         case .notRegistered:
             "Not Registered"
@@ -52,9 +65,22 @@ final class CodexHelperServiceController {
         case .requiresApproval:
             "Requires Approval"
         case .notFound:
-            "Not Found"
+            bundledPlistExists ? "Bundled, Needs Register" : "Not Found"
         @unknown default:
             "Unknown"
+        }
+    }
+
+    private static func detail(for status: SMAppService.Status, bundledPlistExists: Bool) -> String? {
+        switch status {
+        case .notFound where bundledPlistExists:
+            "The LaunchAgent plist is inside the app bundle, but macOS has not registered this helper yet."
+        case .notFound:
+            "The bundled LaunchAgent plist is missing from Contents/Library/LaunchAgents."
+        case .requiresApproval:
+            "Approve the helper in System Settings > General > Login Items."
+        default:
+            nil
         }
     }
 }
