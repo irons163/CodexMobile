@@ -46,6 +46,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.phil.CodexMacCompanion
         PRODUCT_NAME: Codex Mac Companion
         CODE_SIGN_ENTITLEMENTS: Entitlements/CodexMacCompanion.entitlements
+        ENABLE_DEBUG_DYLIB: "NO"
         GENERATE_INFOPLIST_FILE: "YES"
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_NSApplicationSupportsAutomaticGraphicsSwitching: "YES"
