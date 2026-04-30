@@ -30,73 +30,29 @@ struct CodexCLIExecutor {
         configuration: CompanionExecutorConfiguration,
         event: (String) async throws -> Void
     ) async throws {
-        let codexPath = configuration.codexPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let workspaceRoot = configuration.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = CodexHelperExecutionRequest(
+            schemaVersion: CodexHelperProtocol.schemaVersion,
+            taskID: task.id,
+            prompt: task.prompt,
+            codexPath: configuration.codexPath.trimmingCharacters(in: .whitespacesAndNewlines),
+            workspaceRoot: configuration.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines),
+            sandboxMode: configuration.sandboxMode.rawValue,
+            allowedWorkspaceRoots: [configuration.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)],
+            timeoutSeconds: 600
+        )
 
-        guard FileManager.default.isExecutableFile(atPath: codexPath) else {
-            throw CodexCLIExecutorError.codexNotExecutable(codexPath)
-        }
-
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: workspaceRoot, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw CodexCLIExecutorError.workspaceMissing(workspaceRoot)
-        }
-
-        try await event("Launching Codex CLI in '\(workspaceRoot)' with \(configuration.sandboxMode.title) sandbox.")
-
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: codexPath)
-        process.currentDirectoryURL = URL(fileURLWithPath: workspaceRoot)
-        process.arguments = [
-            "exec",
-            "--sandbox", configuration.sandboxMode.rawValue,
-            "-C", workspaceRoot,
-            task.prompt
-        ]
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-
-        try process.run()
-        process.waitUntilExit()
-
-        let output = String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let errorOutput = String(data: errorPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-
-        if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try await event("Codex output:\n\(trimForTimeline(output))")
-        }
-
-        if !errorOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try await event("Codex stderr:\n\(trimForTimeline(errorOutput))")
-        }
-
-        guard process.terminationStatus == 0 else {
-            throw CodexCLIExecutorError.failedExit(process.terminationStatus)
-        }
-    }
-
-    private func trimForTimeline(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > 3_000 else { return trimmed }
-        return "\(trimmed.prefix(3_000))\n... output truncated ..."
+        try await event("Codex CLI mode prepared a restricted helper request for '\(request.workspaceRoot)' with \(configuration.sandboxMode.title) sandbox.")
+        throw CodexCLIExecutorError.helperNotRegistered
     }
 }
 
 enum CodexCLIExecutorError: Error, LocalizedError {
-    case codexNotExecutable(String)
-    case workspaceMissing(String)
-    case failedExit(Int32)
+    case helperNotRegistered
 
     var errorDescription: String? {
         switch self {
-        case .codexNotExecutable(let path):
-            "Codex CLI is not executable at \(path)."
-        case .workspaceMissing(let path):
-            "Workspace folder does not exist at \(path)."
-        case .failedExit(let status):
-            "Codex CLI exited with status \(status)."
+        case .helperNotRegistered:
+            "Codex helper is not registered yet. Keep Dry Run enabled until the LaunchAgent/XPC helper is wired."
         }
     }
 }

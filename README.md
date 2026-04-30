@@ -25,6 +25,7 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 - `Shared/` contains CloudKit schema, record mapping, identity, and task models.
 - `Apps/CodexMobile/` contains the universal iPhone/iPad controller app.
 - `Apps/CodexMacCompanion/` contains the macOS companion app and polling agent.
+- `Apps/CodexMacHelper/` contains the restricted local helper command-line target.
 - `Entitlements/` contains CloudKit entitlements for both apps.
 
 ## Setup
@@ -60,3 +61,25 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 Harden `CodexCLIExecutor` for real-world use: stream output without blocking the UI, add timeout/cancel support, and decide whether the Mac companion should remain sandboxed or use a separate privileged/local helper.
 
 The current Codex CLI scaffold stores the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.
+
+## Local helper boundary
+
+`CodexMacHelper` is the first step toward the GitHub-distributed architecture:
+
+```text
+Sandboxed Mac companion
+  owns CloudKit, UI, and mobile approvals
+        |
+        v
+Local helper / LaunchAgent
+  owns codex exec, workspace allowlist, sandbox choice, timeout, and logs
+```
+
+The helper reads one JSON request from stdin and emits JSON events to stdout. It intentionally rejects:
+
+- unsupported request schema versions
+- sandbox modes other than `read-only` or `workspace-write`
+- Codex binaries outside `/opt/homebrew/bin/codex` or `/usr/local/bin/codex`
+- workspaces outside the request's allowlist
+
+The companion does not yet register this helper with `SMAppService` or call it over XPC. Until that bridge is added, keep the companion in `Dry Run` mode for normal relay testing.

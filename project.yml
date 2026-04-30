@@ -47,3 +47,16 @@ targets:
         INFOPLIST_KEY_NSApplicationSupportsAutomaticGraphicsSwitching: "YES"
     scheme:
       testTargets: []
+  CodexMacHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Shared/Helper
+      - path: Apps/CodexMacHelper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phil.CodexMacHelper
+        PRODUCT_NAME: CodexMacHelper
+        GENERATE_INFOPLIST_FILE: "YES"
+    scheme:
+      testTargets: []

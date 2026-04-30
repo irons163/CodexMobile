@@ -94,7 +94,7 @@ struct CompanionRootView: View {
                             Text(sandboxMode.title).tag(sandboxMode.rawValue)
                         }
                     }
-                    Text("Codex CLI mode still requires each task to be approved from iOS before it runs.")
+                    Text("Codex CLI mode now prepares a restricted helper request. The LaunchAgent/XPC bridge still needs to be wired before real execution is enabled.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
