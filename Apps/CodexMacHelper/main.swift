@@ -1,6 +1,12 @@
 import Foundation
 
-enum CodexMacHelperError: Error, LocalizedError {
+private let machServiceName = "com.phil.CodexMacHelper"
+private let allowedCodexPaths = [
+    "/opt/homebrew/bin/codex",
+    "/usr/local/bin/codex"
+]
+
+private enum CodexMacHelperError: Error, LocalizedError {
     case invalidSchemaVersion(Int)
     case unsupportedSandbox(String)
     case codexPathNotAllowed(String)
@@ -35,148 +41,193 @@ enum CodexMacHelperError: Error, LocalizedError {
     }
 }
 
-let encoder = JSONEncoder()
-encoder.outputFormatting = [.sortedKeys]
+private final class CodexHelperRunner {
+    private let encoder: JSONEncoder
 
-let allowedCodexPaths = [
-    "/opt/homebrew/bin/codex",
-    "/usr/local/bin/codex"
-]
-
-func emit(_ event: CodexHelperEvent) {
-    guard let data = try? encoder.encode(event),
-          let text = String(data: data, encoding: .utf8) else {
-        return
+    init() {
+        self.encoder = JSONEncoder()
+        self.encoder.outputFormatting = [.sortedKeys]
     }
-    FileHandle.standardOutput.write(Data((text + "\n").utf8))
+
+    func run(requestData: Data) -> Data {
+        let request: CodexHelperExecutionRequest
+        do {
+            request = try JSONDecoder().decode(CodexHelperExecutionRequest.self, from: requestData)
+        } catch {
+            return encodeEvents([
+                CodexHelperEvent(kind: .error, taskID: "unknown", message: error.localizedDescription, exitCode: nil)
+            ])
+        }
+
+        return encodeEvents(run(request: request))
+    }
+
+    private func run(request: CodexHelperExecutionRequest) -> [CodexHelperEvent] {
+        var events: [CodexHelperEvent] = []
+
+        do {
+            let workspace = try validate(request)
+            events.append(CodexHelperEvent(
+                kind: .started,
+                taskID: request.taskID,
+                message: "Starting codex exec in \(workspace) with \(request.sandboxMode) sandbox.",
+                exitCode: nil
+            ))
+
+            let outputPipe = Pipe()
+            let errorPipe = Pipe()
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: request.codexPath)
+            process.currentDirectoryURL = URL(fileURLWithPath: workspace)
+            process.arguments = [
+                "exec",
+                "--sandbox", request.sandboxMode,
+                "-C", workspace,
+                request.prompt
+            ]
+            process.standardOutput = outputPipe
+            process.standardError = errorPipe
+
+            do {
+                try process.run()
+            } catch {
+                throw CodexMacHelperError.launchFailed(error.localizedDescription)
+            }
+
+            let deadline = Date().addingTimeInterval(max(1, request.timeoutSeconds))
+            while process.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+
+            if process.isRunning {
+                process.terminate()
+                throw CodexMacHelperError.timedOut(request.timeoutSeconds)
+            }
+
+            let output = String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let errorOutput = String(data: errorPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+
+            if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                events.append(CodexHelperEvent(kind: .output, taskID: request.taskID, message: trimForEvent(output), exitCode: nil))
+            }
+
+            if !errorOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                events.append(CodexHelperEvent(kind: .output, taskID: request.taskID, message: trimForEvent(errorOutput), exitCode: nil))
+            }
+
+            guard process.terminationStatus == 0 else {
+                throw CodexMacHelperError.codexFailed(process.terminationStatus)
+            }
+
+            events.append(CodexHelperEvent(
+                kind: .finished,
+                taskID: request.taskID,
+                message: "Codex CLI finished successfully.",
+                exitCode: process.terminationStatus
+            ))
+        } catch {
+            events.append(CodexHelperEvent(
+                kind: .error,
+                taskID: request.taskID,
+                message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription,
+                exitCode: nil
+            ))
+        }
+
+        return events
+    }
+
+    private func encodeEvents(_ events: [CodexHelperEvent]) -> Data {
+        let lines = events.compactMap { event -> String? in
+            guard let data = try? encoder.encode(event) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        return Data((lines.joined(separator: "\n") + "\n").utf8)
+    }
+
+    private func canonicalDirectoryPath(_ path: String) throws -> String {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw CodexMacHelperError.workspaceMissing(path)
+        }
+        return url.path
+    }
+
+    private func isWorkspace(_ workspace: String, allowedBy roots: [String]) -> Bool {
+        roots.contains { root in
+            guard let canonicalRoot = try? canonicalDirectoryPath(root) else { return false }
+            return workspace == canonicalRoot || workspace.hasPrefix(canonicalRoot + "/")
+        }
+    }
+
+    private func validate(_ request: CodexHelperExecutionRequest) throws -> String {
+        guard request.schemaVersion == CodexHelperProtocol.schemaVersion else {
+            throw CodexMacHelperError.invalidSchemaVersion(request.schemaVersion)
+        }
+
+        guard request.sandboxMode == "read-only" || request.sandboxMode == "workspace-write" else {
+            throw CodexMacHelperError.unsupportedSandbox(request.sandboxMode)
+        }
+
+        let codexPath = URL(fileURLWithPath: request.codexPath).standardizedFileURL.path
+        guard allowedCodexPaths.contains(codexPath) else {
+            throw CodexMacHelperError.codexPathNotAllowed(codexPath)
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: codexPath) else {
+            throw CodexMacHelperError.codexNotExecutable(codexPath)
+        }
+
+        let workspace = try canonicalDirectoryPath(request.workspaceRoot)
+        guard isWorkspace(workspace, allowedBy: request.allowedWorkspaceRoots) else {
+            throw CodexMacHelperError.workspaceNotAllowed(workspace)
+        }
+        return workspace
+    }
+
+    private func trimForEvent(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 4_000 else { return trimmed }
+        return "\(trimmed.prefix(4_000))\n... output truncated ..."
+    }
 }
 
-func fail(taskID: String, _ error: Error) -> Never {
-    emit(CodexHelperEvent(
-        kind: .error,
-        taskID: taskID,
-        message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription,
-        exitCode: nil
-    ))
-    exit(1)
-}
+private final class CodexMacHelperXPCService: NSObject, CodexMacHelperXPCProtocol {
+    private let runner = CodexHelperRunner()
 
-func canonicalDirectoryPath(_ path: String) throws -> String {
-    let url = URL(fileURLWithPath: path).standardizedFileURL
-    var isDirectory: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-        throw CodexMacHelperError.workspaceMissing(path)
-    }
-    return url.path
-}
-
-func isWorkspace(_ workspace: String, allowedBy roots: [String]) -> Bool {
-    roots.contains { root in
-        guard let canonicalRoot = try? canonicalDirectoryPath(root) else { return false }
-        return workspace == canonicalRoot || workspace.hasPrefix(canonicalRoot + "/")
+    func execute(_ requestData: Data, withReply reply: @escaping (Data) -> Void) {
+        reply(runner.run(requestData: requestData))
     }
 }
 
-func validate(_ request: CodexHelperExecutionRequest) throws -> String {
-    guard request.schemaVersion == CodexHelperProtocol.schemaVersion else {
-        throw CodexMacHelperError.invalidSchemaVersion(request.schemaVersion)
-    }
+private final class CodexMacHelperListenerDelegate: NSObject, NSXPCListenerDelegate {
+    private let service = CodexMacHelperXPCService()
 
-    guard request.sandboxMode == "read-only" || request.sandboxMode == "workspace-write" else {
-        throw CodexMacHelperError.unsupportedSandbox(request.sandboxMode)
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        newConnection.exportedInterface = NSXPCInterface(with: CodexMacHelperXPCProtocol.self)
+        newConnection.exportedObject = service
+        newConnection.resume()
+        return true
     }
-
-    let codexPath = URL(fileURLWithPath: request.codexPath).standardizedFileURL.path
-    guard allowedCodexPaths.contains(codexPath) else {
-        throw CodexMacHelperError.codexPathNotAllowed(codexPath)
-    }
-
-    guard FileManager.default.isExecutableFile(atPath: request.codexPath) else {
-        throw CodexMacHelperError.codexNotExecutable(request.codexPath)
-    }
-
-    let workspace = try canonicalDirectoryPath(request.workspaceRoot)
-    guard isWorkspace(workspace, allowedBy: request.allowedWorkspaceRoots) else {
-        throw CodexMacHelperError.workspaceNotAllowed(workspace)
-    }
-    return workspace
 }
 
-func trimForEvent(_ text: String) -> String {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.count > 4_000 else { return trimmed }
-    return "\(trimmed.prefix(4_000))\n... output truncated ..."
+private func runOnce() {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    let output = CodexHelperRunner().run(requestData: input)
+    FileHandle.standardOutput.write(output)
 }
 
-let input = FileHandle.standardInput.readDataToEndOfFile()
-let request: CodexHelperExecutionRequest
-
-do {
-    request = try JSONDecoder().decode(CodexHelperExecutionRequest.self, from: input)
-} catch {
-    fail(taskID: "unknown", error)
+private func runService() {
+    let listener = NSXPCListener(machServiceName: machServiceName)
+    let delegate = CodexMacHelperListenerDelegate()
+    listener.delegate = delegate
+    listener.resume()
+    RunLoop.main.run()
 }
 
-do {
-    let workspace = try validate(request)
-    emit(CodexHelperEvent(
-        kind: .started,
-        taskID: request.taskID,
-        message: "Starting codex exec in \(workspace) with \(request.sandboxMode) sandbox.",
-        exitCode: nil
-    ))
-
-    let outputPipe = Pipe()
-    let errorPipe = Pipe()
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: request.codexPath)
-    process.currentDirectoryURL = URL(fileURLWithPath: workspace)
-    process.arguments = [
-        "exec",
-        "--sandbox", request.sandboxMode,
-        "-C", workspace,
-        request.prompt
-    ]
-    process.standardOutput = outputPipe
-    process.standardError = errorPipe
-
-    do {
-        try process.run()
-    } catch {
-        throw CodexMacHelperError.launchFailed(error.localizedDescription)
-    }
-
-    let deadline = Date().addingTimeInterval(max(1, request.timeoutSeconds))
-    while process.isRunning && Date() < deadline {
-        Thread.sleep(forTimeInterval: 0.2)
-    }
-
-    if process.isRunning {
-        process.terminate()
-        throw CodexMacHelperError.timedOut(request.timeoutSeconds)
-    }
-
-    let output = String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    let errorOutput = String(data: errorPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-
-    if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        emit(CodexHelperEvent(kind: .output, taskID: request.taskID, message: trimForEvent(output), exitCode: nil))
-    }
-
-    if !errorOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        emit(CodexHelperEvent(kind: .output, taskID: request.taskID, message: trimForEvent(errorOutput), exitCode: nil))
-    }
-
-    guard process.terminationStatus == 0 else {
-        throw CodexMacHelperError.codexFailed(process.terminationStatus)
-    }
-
-    emit(CodexHelperEvent(
-        kind: .finished,
-        taskID: request.taskID,
-        message: "Codex CLI finished successfully.",
-        exitCode: process.terminationStatus
-    ))
-} catch {
-    fail(taskID: request.taskID, error)
+if CommandLine.arguments.contains("--run-once") {
+    runOnce()
+} else {
+    runService()
 }

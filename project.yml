@@ -37,6 +37,10 @@ targets:
     sources:
       - path: Shared
       - path: Apps/CodexMacCompanion
+        excludes:
+          - LaunchAgents/**
+    dependencies:
+      - target: CodexMacHelper
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.phil.CodexMacCompanion
@@ -45,6 +49,21 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_NSApplicationSupportsAutomaticGraphicsSwitching: "YES"
+    postBuildScripts:
+      - name: Embed Codex Mac Helper
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(WRAPPER_NAME)/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist
+        script: |
+          set -euo pipefail
+          APP_BUNDLE="${TARGET_BUILD_DIR}/${WRAPPER_NAME}"
+          PLIST_SOURCE="${SRCROOT}/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist"
+          PLIST_DEST="${APP_BUNDLE}/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist"
+
+          mkdir -p "$(dirname "${PLIST_DEST}")"
+          cp "${PLIST_SOURCE}" "${PLIST_DEST}"
     scheme:
       testTargets: []
   CodexMacHelper:
@@ -53,8 +72,15 @@ targets:
     sources:
       - path: Shared/Helper
       - path: Apps/CodexMacHelper
+    info:
+      path: Apps/CodexMacHelper/Info.plist
+      properties:
+        CFBundleIdentifier: com.phil.CodexMacHelper
+        CFBundleName: CodexMacHelper
+        CFBundleDisplayName: Codex Mac Helper
     settings:
       base:
+        CREATE_INFOPLIST_SECTION_IN_BINARY: "YES"
         PRODUCT_BUNDLE_IDENTIFIER: com.phil.CodexMacHelper
         PRODUCT_NAME: CodexMacHelper
         GENERATE_INFOPLIST_FILE: "YES"

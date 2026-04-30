@@ -25,6 +25,8 @@ struct DryRunCodexExecutor {
 
 @MainActor
 struct CodexCLIExecutor {
+    private let helperClient = CodexHelperClient()
+
     func run(
         task: CodexTask,
         configuration: CompanionExecutorConfiguration,
@@ -41,18 +43,27 @@ struct CodexCLIExecutor {
             timeoutSeconds: 600
         )
 
-        try await event("Codex CLI mode prepared a restricted helper request for '\(request.workspaceRoot)' with \(configuration.sandboxMode.title) sandbox.")
-        throw CodexCLIExecutorError.helperNotRegistered
+        try await event("Sending restricted helper request for '\(request.workspaceRoot)' with \(configuration.sandboxMode.title) sandbox.")
+        let helperEvents = try await helperClient.execute(request)
+
+        for helperEvent in helperEvents {
+            switch helperEvent.kind {
+            case .started, .output, .finished:
+                try await event(helperEvent.message)
+            case .error:
+                throw CodexCLIExecutorError.helperFailed(helperEvent.message)
+            }
+        }
     }
 }
 
 enum CodexCLIExecutorError: Error, LocalizedError {
-    case helperNotRegistered
+    case helperFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .helperNotRegistered:
-            "Codex helper is not registered yet. Keep Dry Run enabled until the LaunchAgent/XPC helper is wired."
+        case .helperFailed(let message):
+            message
         }
     }
 }

@@ -28,3 +28,8 @@ struct CodexHelperEvent: Codable, Hashable {
     var message: String
     var exitCode: Int32?
 }
+
+@objc(CodexMacHelperXPCProtocol)
+protocol CodexMacHelperXPCProtocol: NSObjectProtocol {
+    func execute(_ requestData: Data, withReply reply: @escaping (Data) -> Void)
+}

@@ -1,5 +1,6 @@
 DerivedData*/
 build/
+.tmp-*/
 *.xcuserdata/
 *.xcuserstate
 .DS_Store

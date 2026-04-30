@@ -3,6 +3,8 @@ import SwiftUI
 struct CompanionRootView: View {
     var store: CodexCloudStore
     @State private var agent: CompanionAgent?
+    @State private var helperService = CodexHelperServiceController()
+    @State private var pendingHelperAction: HelperServiceAction?
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
     @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
     @AppStorage("Companion.workspaceRoot") private var workspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
@@ -59,6 +61,21 @@ struct CompanionRootView: View {
                 createdAgent.start()
             }
         }
+        .confirmationDialog(
+            pendingHelperAction?.title ?? "Helper",
+            isPresented: helperConfirmationPresented,
+            titleVisibility: .visible
+        ) {
+            if let pendingHelperAction {
+                Button(pendingHelperAction.confirmButtonTitle, role: pendingHelperAction.role) {
+                    perform(pendingHelperAction)
+                }
+            }
+        } message: {
+            if let pendingHelperAction {
+                Text(pendingHelperAction.message)
+            }
+        }
     }
 
     private var header: some View {
@@ -94,9 +111,7 @@ struct CompanionRootView: View {
                             Text(sandboxMode.title).tag(sandboxMode.rawValue)
                         }
                     }
-                    Text("Codex CLI mode now prepares a restricted helper request. The LaunchAgent/XPC bridge still needs to be wired before real execution is enabled.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    helperStatus
                 }
             } else {
                 Text("Dry Run is safest for relay testing. It never launches shell commands or writes files.")
@@ -106,6 +121,63 @@ struct CompanionRootView: View {
         }
         .padding()
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var helperStatus: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Helper: \(helperService.statusText)", systemImage: "wrench.and.screwdriver")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button("Refresh") {
+                    helperService.refresh()
+                }
+                .controlSize(.small)
+            }
+
+            HStack {
+                Button("Register Helper") {
+                    pendingHelperAction = .register
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("Unregister") {
+                    pendingHelperAction = .unregister
+                }
+                .controlSize(.small)
+            }
+
+            Text("Registration uses SMAppService.agent and may require approval in System Settings > General > Login Items.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let message = helperService.lastMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var helperConfirmationPresented: Binding<Bool> {
+        Binding {
+            pendingHelperAction != nil
+        } set: { isPresented in
+            if !isPresented {
+                pendingHelperAction = nil
+            }
+        }
+    }
+
+    private func perform(_ action: HelperServiceAction) {
+        switch action {
+        case .register:
+            helperService.register()
+        case .unregister:
+            helperService.unregister()
+        }
+        pendingHelperAction = nil
     }
 
     private var controls: some View {
@@ -147,6 +219,47 @@ struct CompanionRootView: View {
                     Text(task.prompt).lineLimit(1)
                 }
             }
+        }
+    }
+}
+
+private enum HelperServiceAction {
+    case register
+    case unregister
+
+    var title: String {
+        switch self {
+        case .register:
+            "Register Helper?"
+        case .unregister:
+            "Unregister Helper?"
+        }
+    }
+
+    var confirmButtonTitle: String {
+        switch self {
+        case .register:
+            "Register Helper"
+        case .unregister:
+            "Unregister Helper"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .register:
+            "This adds a user-level LaunchAgent/Login Item so the Mac helper can receive approved Codex CLI requests."
+        case .unregister:
+            "This removes the helper registration so Codex CLI tasks can no longer reach the local helper."
+        }
+    }
+
+    var role: ButtonRole? {
+        switch self {
+        case .register:
+            nil
+        case .unregister:
+            .destructive
         }
     }
 }

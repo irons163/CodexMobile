@@ -14,10 +14,14 @@ iCloud / CloudKit custom zone
         |
         v
 macOS companion app
-  polls CloudKit, requests approval, executes a dry-run task runner, writes events back
+  polls CloudKit, requests approval, writes status events back
+        |
+        v
+optional macOS LaunchAgent helper
+  receives approved Codex CLI requests over XPC and runs the restricted executor
 ```
 
-The Mac companion defaults to a dry-run executor behind an explicit mobile approval gate. A Codex CLI executor scaffold is available from the companion UI, but keep dry-run selected until you intentionally want the Mac to launch `codex exec`.
+The Mac companion defaults to a dry-run executor behind an explicit mobile approval gate. A Codex CLI executor path is available from the companion UI, but keep dry-run selected until you intentionally register the helper and want the Mac to launch `codex exec`.
 
 ## Files
 
@@ -25,7 +29,7 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 - `Shared/` contains CloudKit schema, record mapping, identity, and task models.
 - `Apps/CodexMobile/` contains the universal iPhone/iPad controller app.
 - `Apps/CodexMacCompanion/` contains the macOS companion app and polling agent.
-- `Apps/CodexMacHelper/` contains the restricted local helper command-line target.
+- `Apps/CodexMacHelper/` contains the restricted local helper LaunchAgent target.
 - `Entitlements/` contains CloudKit entitlements for both apps.
 
 ## Setup
@@ -38,7 +42,7 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 
 2. Open `CodexMobile.xcodeproj`.
 
-3. In Signing & Capabilities, set your development team for both targets.
+3. In Signing & Capabilities, set your development team for the iOS app, Mac companion, and helper targets if Xcode asks.
 
 4. Confirm or change these identifiers if needed:
 
@@ -58,7 +62,7 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 
 ## Next integration step
 
-Harden `CodexCLIExecutor` for real-world use: stream output without blocking the UI, add timeout/cancel support, and decide whether the Mac companion should remain sandboxed or use a separate privileged/local helper.
+Harden the helper boundary for real-world use: validate the XPC caller's code signature, add cancellation, and decide whether the sandboxed Mac companion should use an app-group-scoped Mach service for production distribution.
 
 The current Codex CLI scaffold stores the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.
 
@@ -75,11 +79,20 @@ Local helper / LaunchAgent
   owns codex exec, workspace allowlist, sandbox choice, timeout, and logs
 ```
 
-The helper reads one JSON request from stdin and emits JSON events to stdout. It intentionally rejects:
+The helper supports two entry points:
+
+- `SMAppService.agent(plistName:)` registers the bundled LaunchAgent from `Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist`.
+- `--run-once` reads one JSON request from stdin and emits JSON events to stdout for local negative tests.
+
+It intentionally rejects:
 
 - unsupported request schema versions
 - sandbox modes other than `read-only` or `workspace-write`
 - Codex binaries outside `/opt/homebrew/bin/codex` or `/usr/local/bin/codex`
 - workspaces outside the request's allowlist
 
-The companion does not yet register this helper with `SMAppService` or call it over XPC. Until that bridge is added, keep the companion in `Dry Run` mode for normal relay testing.
+The companion can register/unregister the helper from the Codex CLI settings panel. Registration creates a user-level LaunchAgent/Login Item, so macOS may require approval in System Settings > General > Login Items. The companion sends approved CLI-mode tasks to the helper over XPC and records helper events back into the task timeline.
+
+For the direct-download GitHub path, the sandboxed companion currently uses a narrow temporary Mach lookup exception for `com.phil.CodexMacHelper`. A production hardening pass should replace or supplement this with app-group-scoped XPC naming and explicit caller validation in the helper.
+
+Keep `Dry Run` selected for normal relay testing. Switch to `Codex CLI` only after registering the helper and choosing a workspace root you are comfortable allowing.
