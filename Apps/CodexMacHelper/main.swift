@@ -5,6 +5,14 @@ private let allowedCodexPaths = [
     "/opt/homebrew/bin/codex",
     "/usr/local/bin/codex"
 ]
+private let codexExecutionPath = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin"
+].joined(separator: ":")
 
 private enum CodexMacHelperError: Error, LocalizedError {
     case invalidSchemaVersion(Int)
@@ -79,6 +87,7 @@ private final class CodexHelperRunner {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: request.codexPath)
             process.currentDirectoryURL = URL(fileURLWithPath: workspace)
+            process.environment = codexEnvironment()
             process.arguments = [
                 "exec",
                 "--sandbox", request.sandboxMode,
@@ -184,6 +193,24 @@ private final class CodexHelperRunner {
             throw CodexMacHelperError.workspaceNotAllowed(workspace)
         }
         return workspace
+    }
+
+    private func codexEnvironment() -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = codexExecutionPath
+
+        let userName = NSUserName()
+        if environment["HOME"]?.isEmpty ?? true {
+            environment["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
+        }
+        if environment["USER"]?.isEmpty ?? true {
+            environment["USER"] = userName
+        }
+        if environment["LOGNAME"]?.isEmpty ?? true {
+            environment["LOGNAME"] = userName
+        }
+
+        return environment
     }
 
     private func trimForEvent(_ text: String) -> String {

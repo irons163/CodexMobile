@@ -91,6 +91,8 @@ It intentionally rejects:
 - Codex binaries outside `/opt/homebrew/bin/codex` or `/usr/local/bin/codex`
 - workspaces outside the request's allowlist
 
+The LaunchAgent starts with launchd's minimal environment, so the helper supplies a stable PATH that includes Homebrew locations before running `codex exec`.
+
 The companion can register/unregister the helper from the Codex CLI settings panel. Registration creates a user-level LaunchAgent/Login Item, so macOS may require approval in System Settings > General > Login Items. The companion sends approved CLI-mode tasks to the helper over XPC and records helper events back into the task timeline.
 
 For the direct-download GitHub path, the Mac companion is intentionally unsandboxed so `SMAppService` can register the bundled LaunchAgent without app-group setup. A production hardening pass should add explicit caller validation in the helper, and an App Store-style build should move to app-group-scoped XPC with sandboxed components.
