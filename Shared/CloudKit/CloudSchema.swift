@@ -1,0 +1,35 @@
+import CloudKit
+import Foundation
+
+enum CloudSchema {
+    static let containerIdentifier = "iCloud.com.phil.CodexMobile"
+    static let zoneName = "CodexRelayZone"
+    static let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
+    static let subscriptionID = "codex-relay-zone-subscription"
+
+    enum RecordType {
+        static let device = "Device"
+        static let task = "Task"
+        static let taskEvent = "TaskEvent"
+        static let approval = "Approval"
+    }
+
+    enum Field {
+        static let name = "name"
+        static let role = "role"
+        static let lastSeenAt = "lastSeenAt"
+        static let capabilities = "capabilities"
+        static let targetDeviceID = "targetDeviceID"
+        static let workspaceAlias = "workspaceAlias"
+        static let prompt = "prompt"
+        static let status = "status"
+        static let createdAt = "createdAt"
+        static let updatedAt = "updatedAt"
+        static let taskID = "taskID"
+        static let sequence = "sequence"
+        static let kind = "kind"
+        static let message = "message"
+        static let command = "command"
+        static let riskLevel = "riskLevel"
+    }
+}

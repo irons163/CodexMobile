@@ -1,0 +1,94 @@
+import SwiftUI
+
+struct CompanionRootView: View {
+    var store: CodexCloudStore
+    @State private var agent: CompanionAgent?
+
+    var body: some View {
+        NavigationSplitView {
+            List {
+                Section("Companion") {
+                    Label(DeviceIdentity.displayName, systemImage: "desktopcomputer")
+                    Label(store.currentDeviceID, systemImage: "number")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Queued For This Mac") {
+                    ForEach(store.queuedTasksForCurrentDevice()) { task in
+                        Text(task.prompt)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            .navigationTitle("Codex Companion")
+        } detail: {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                controls
+                taskTable
+                Spacer()
+            }
+            .padding(28)
+        }
+        .task {
+            if agent == nil {
+                let createdAgent = CompanionAgent(store: store)
+                agent = createdAgent
+                createdAgent.start()
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("CloudKit Mac Companion")
+                .font(.largeTitle.weight(.bold))
+            Text("This app registers your Mac in the private CloudKit relay zone, polls queued tasks, and writes status events back for the iOS app.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 14) {
+            Button(agent?.isRunning == true ? "Stop Polling" : "Start Polling") {
+                if agent?.isRunning == true {
+                    agent?.stop()
+                } else {
+                    agent?.start()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+
+            Button("Sync Now") {
+                Task { await store.syncNow() }
+            }
+
+            if let lastTick = agent?.lastTick {
+                Text("Last tick: \(lastTick.formatted(date: .omitted, time: .standard))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var taskTable: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Recent Tasks")
+                .font(.headline)
+
+            Table(store.tasks) {
+                TableColumn("Workspace") { task in
+                    Text(task.workspaceAlias)
+                }
+                TableColumn("Status") { task in
+                    Text(task.status.title)
+                }
+                TableColumn("Prompt") { task in
+                    Text(task.prompt).lineLimit(1)
+                }
+            }
+        }
+    }
+}

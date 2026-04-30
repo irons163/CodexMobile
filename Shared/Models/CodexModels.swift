@@ -1,0 +1,83 @@
+import Foundation
+
+enum DeviceRole: String, Codable, CaseIterable, Identifiable {
+    case controller
+    case macCompanion
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .controller: "Controller"
+        case .macCompanion: "Mac Companion"
+        }
+    }
+}
+
+enum CodexTaskStatus: String, Codable, CaseIterable, Identifiable {
+    case queued
+    case running
+    case needsApproval
+    case done
+    case failed
+    case cancelled
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .queued: "Queued"
+        case .running: "Running"
+        case .needsApproval: "Needs Approval"
+        case .done: "Done"
+        case .failed: "Failed"
+        case .cancelled: "Cancelled"
+        }
+    }
+}
+
+enum TaskEventKind: String, Codable, CaseIterable, Identifiable {
+    case status
+    case log
+    case error
+    case approvalRequest
+
+    var id: String { rawValue }
+}
+
+struct CodexDevice: Identifiable, Hashable, Codable {
+    var id: String
+    var name: String
+    var role: DeviceRole
+    var lastSeenAt: Date
+    var capabilities: [String]
+}
+
+struct CodexTask: Identifiable, Hashable, Codable {
+    var id: String
+    var targetDeviceID: String
+    var workspaceAlias: String
+    var prompt: String
+    var status: CodexTaskStatus
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+struct CodexTaskEvent: Identifiable, Hashable, Codable {
+    var id: String
+    var taskID: String
+    var sequence: Int
+    var kind: TaskEventKind
+    var message: String
+    var createdAt: Date
+}
+
+struct CodexApproval: Identifiable, Hashable, Codable {
+    var id: String
+    var taskID: String
+    var command: String
+    var riskLevel: String
+    var status: String
+    var createdAt: Date
+    var updatedAt: Date
+}
