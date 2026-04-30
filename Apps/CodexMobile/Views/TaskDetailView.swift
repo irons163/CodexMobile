@@ -82,6 +82,16 @@ struct TaskDetailView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
 
+            if approval.executionMode == .codexCLI {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Mode: \(approval.executionMode.title)")
+                    Text("Workspace: \(approval.workspaceRoot)")
+                    Text("Sandbox: \(approval.sandboxMode.title)")
+                }
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            }
+
             if approval.status == .pending {
                 HStack {
                     Button("Reject", role: .destructive) {

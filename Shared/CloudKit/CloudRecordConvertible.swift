@@ -21,6 +21,10 @@ extension CKRecord {
         return value
     }
 
+    func optionalStringValue(_ key: String) -> String? {
+        self[key] as? String
+    }
+
     func dateValue(_ key: String) throws -> Date {
         guard let value = self[key] as? Date else {
             throw CloudRecordDecodeError.missingField(key)
@@ -137,12 +141,26 @@ extension CodexApproval {
             throw CloudRecordDecodeError.invalidField(CloudSchema.Field.status)
         }
 
+        let executionModeRaw = record.optionalStringValue(CloudSchema.Field.executionMode) ?? CodexExecutionMode.dryRun.rawValue
+        guard let executionMode = CodexExecutionMode(rawValue: executionModeRaw) else {
+            throw CloudRecordDecodeError.invalidField(CloudSchema.Field.executionMode)
+        }
+
+        let sandboxModeRaw = record.optionalStringValue(CloudSchema.Field.sandboxMode) ?? CodexCLISandboxMode.readOnly.rawValue
+        guard let sandboxMode = CodexCLISandboxMode(rawValue: sandboxModeRaw) else {
+            throw CloudRecordDecodeError.invalidField(CloudSchema.Field.sandboxMode)
+        }
+
         self.init(
             id: record.recordID.recordName,
             taskID: try record.stringValue(CloudSchema.Field.taskID),
             command: try record.stringValue(CloudSchema.Field.command),
             riskLevel: try record.stringValue(CloudSchema.Field.riskLevel),
             status: status,
+            executionMode: executionMode,
+            codexPath: record.optionalStringValue(CloudSchema.Field.codexPath) ?? "",
+            workspaceRoot: record.optionalStringValue(CloudSchema.Field.workspaceRoot) ?? "",
+            sandboxMode: sandboxMode,
             createdAt: try record.dateValue(CloudSchema.Field.createdAt),
             updatedAt: try record.dateValue(CloudSchema.Field.updatedAt)
         )
@@ -155,6 +173,10 @@ extension CodexApproval {
         record[CloudSchema.Field.command] = command as CKRecordValue
         record[CloudSchema.Field.riskLevel] = riskLevel as CKRecordValue
         record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
+        record[CloudSchema.Field.executionMode] = executionMode.rawValue as CKRecordValue
+        record[CloudSchema.Field.codexPath] = codexPath as CKRecordValue
+        record[CloudSchema.Field.workspaceRoot] = workspaceRoot as CKRecordValue
+        record[CloudSchema.Field.sandboxMode] = sandboxMode.rawValue as CKRecordValue
         record[CloudSchema.Field.createdAt] = createdAt as CKRecordValue
         record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
         return record

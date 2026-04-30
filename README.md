@@ -17,7 +17,7 @@ macOS companion app
   polls CloudKit, requests approval, executes a dry-run task runner, writes events back
 ```
 
-This first version intentionally uses a dry-run executor behind an explicit mobile approval gate. It proves the CloudKit relay loop before giving the Mac app permission to run local commands.
+The Mac companion defaults to a dry-run executor behind an explicit mobile approval gate. A Codex CLI executor scaffold is available from the companion UI, but keep dry-run selected until you intentionally want the Mac to launch `codex exec`.
 
 ## Files
 
@@ -57,4 +57,6 @@ This first version intentionally uses a dry-run executor behind an explicit mobi
 
 ## Next integration step
 
-Replace `DryRunCodexExecutor` with a real runner that calls Codex CLI or a local Codex session bridge. Keep the current approval gate before allowing file writes, package installs, git push, or other risky operations.
+Harden `CodexCLIExecutor` for real-world use: stream output without blocking the UI, add timeout/cancel support, and decide whether the Mac companion should remain sandboxed or use a separate privileged/local helper.
+
+The current Codex CLI scaffold stores the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.

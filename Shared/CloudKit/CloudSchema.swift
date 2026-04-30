@@ -31,5 +31,9 @@ enum CloudSchema {
         static let message = "message"
         static let command = "command"
         static let riskLevel = "riskLevel"
+        static let executionMode = "executionMode"
+        static let codexPath = "codexPath"
+        static let workspaceRoot = "workspaceRoot"
+        static let sandboxMode = "sandboxMode"
     }
 }

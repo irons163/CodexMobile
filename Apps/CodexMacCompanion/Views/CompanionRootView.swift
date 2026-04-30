@@ -3,6 +3,19 @@ import SwiftUI
 struct CompanionRootView: View {
     var store: CodexCloudStore
     @State private var agent: CompanionAgent?
+    @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
+    @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
+    @AppStorage("Companion.workspaceRoot") private var workspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
+    @AppStorage("Companion.sandboxMode") private var sandboxModeRaw = CodexCLISandboxMode.readOnly.rawValue
+
+    private var executorConfiguration: CompanionExecutorConfiguration {
+        CompanionExecutorConfiguration(
+            executionMode: CodexExecutionMode(rawValue: executionModeRaw) ?? .dryRun,
+            codexPath: codexPath,
+            workspaceRoot: workspaceRoot,
+            sandboxMode: CodexCLISandboxMode(rawValue: sandboxModeRaw) ?? .readOnly
+        )
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -30,6 +43,7 @@ struct CompanionRootView: View {
         } detail: {
             VStack(alignment: .leading, spacing: 22) {
                 header
+                executorSettings
                 controls
                 taskTable
                 Spacer()
@@ -38,7 +52,9 @@ struct CompanionRootView: View {
         }
         .task {
             if agent == nil {
-                let createdAgent = CompanionAgent(store: store)
+                let createdAgent = CompanionAgent(store: store) {
+                    executorConfiguration
+                }
                 agent = createdAgent
                 createdAgent.start()
             }
@@ -53,6 +69,43 @@ struct CompanionRootView: View {
                 .font(.body)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var executorSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Executor")
+                .font(.headline)
+
+            Picker("Mode", selection: $executionModeRaw) {
+                ForEach(CodexExecutionMode.allCases) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if executorConfiguration.executionMode == .codexCLI {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Codex path", text: $codexPath)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Workspace root", text: $workspaceRoot)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Sandbox", selection: $sandboxModeRaw) {
+                        ForEach(CodexCLISandboxMode.allCases) { sandboxMode in
+                            Text(sandboxMode.title).tag(sandboxMode.rawValue)
+                        }
+                    }
+                    Text("Codex CLI mode still requires each task to be approved from iOS before it runs.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Dry Run is safest for relay testing. It never launches shell commands or writes files.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var controls: some View {

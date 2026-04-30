@@ -8,11 +8,17 @@ final class CompanionAgent {
     private(set) var lastTick: Date?
 
     @ObservationIgnored private let store: CodexCloudStore
+    @ObservationIgnored private let configurationProvider: @MainActor () -> CompanionExecutorConfiguration
     @ObservationIgnored private var loopTask: Task<Void, Never>?
-    @ObservationIgnored private let executor = DryRunCodexExecutor()
+    @ObservationIgnored private let dryRunExecutor = DryRunCodexExecutor()
+    @ObservationIgnored private let cliExecutor = CodexCLIExecutor()
 
-    init(store: CodexCloudStore) {
+    init(
+        store: CodexCloudStore,
+        configurationProvider: @escaping @MainActor () -> CompanionExecutorConfiguration = { CompanionExecutorConfiguration() }
+    ) {
         self.store = store
+        self.configurationProvider = configurationProvider
     }
 
     func start() {
@@ -62,7 +68,7 @@ final class CompanionAgent {
             }
             return
         case .approved:
-            await run(task)
+            await run(task, approval: approval)
         case .rejected:
             await cancel(task)
         }
@@ -70,10 +76,15 @@ final class CompanionAgent {
 
     private func requestApproval(for task: CodexTask) async {
         do {
+            let configuration = configurationProvider()
             let approval = try await store.createApprovalRequest(
                 taskID: task.id,
-                command: approvalCommand(for: task),
-                riskLevel: "medium"
+                command: approvalCommand(for: task, configuration: configuration),
+                riskLevel: riskLevel(for: configuration),
+                executionMode: configuration.executionMode,
+                codexPath: configuration.codexPath,
+                workspaceRoot: configuration.workspaceRoot,
+                sandboxMode: configuration.sandboxMode
             )
             await handle(task, approval: approval)
         } catch {
@@ -81,20 +92,53 @@ final class CompanionAgent {
         }
     }
 
-    private func approvalCommand(for task: CodexTask) -> String {
-        "Prepare Codex executor for workspace '\(task.workspaceAlias)' with the submitted prompt."
+    private func approvalCommand(for task: CodexTask, configuration: CompanionExecutorConfiguration) -> String {
+        switch configuration.executionMode {
+        case .dryRun:
+            "Run the dry-run executor for workspace alias '\(task.workspaceAlias)'. No shell commands or file writes will be performed."
+        case .codexCLI:
+            "Run `codex exec` at \(configuration.codexPath) in \(configuration.workspaceRoot) using \(configuration.sandboxMode.title) sandbox."
+        }
     }
 
-    private func run(_ task: CodexTask) async {
+    private func riskLevel(for configuration: CompanionExecutorConfiguration) -> String {
+        switch configuration.executionMode {
+        case .dryRun:
+            "low"
+        case .codexCLI:
+            configuration.sandboxMode == .readOnly ? "medium" : "high"
+        }
+    }
+
+    private func run(_ task: CodexTask, approval: CodexApproval) async {
         do {
             try await store.updateTaskStatus(taskID: task.id, status: .running)
-            try await executor.run(task: task) { message in
+            try await runApprovedExecutor(task: task, approval: approval) { message in
                 try await store.appendEvent(taskID: task.id, kind: .log, message: message)
             }
             try await store.updateTaskStatus(taskID: task.id, status: .done)
         } catch {
             _ = try? await store.appendEvent(taskID: task.id, kind: .error, message: error.localizedDescription)
             try? await store.updateTaskStatus(taskID: task.id, status: .failed)
+        }
+    }
+
+    private func runApprovedExecutor(
+        task: CodexTask,
+        approval: CodexApproval,
+        event: (String) async throws -> Void
+    ) async throws {
+        switch approval.executionMode {
+        case .dryRun:
+            try await dryRunExecutor.run(task: task, event: event)
+        case .codexCLI:
+            let configuration = CompanionExecutorConfiguration(
+                executionMode: .codexCLI,
+                codexPath: approval.codexPath.isEmpty ? CompanionExecutorConfiguration.defaultCodexPath : approval.codexPath,
+                workspaceRoot: approval.workspaceRoot.isEmpty ? CompanionExecutorConfiguration.defaultWorkspaceRoot : approval.workspaceRoot,
+                sandboxMode: approval.sandboxMode
+            )
+            try await cliExecutor.run(task: task, configuration: configuration, event: event)
         }
     }
 

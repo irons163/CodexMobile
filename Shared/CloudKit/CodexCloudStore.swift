@@ -254,9 +254,25 @@ final class CodexCloudStore {
     }
 
     @discardableResult
-    func createApprovalRequest(taskID: String, command: String, riskLevel: String) async throws -> CodexApproval {
+    func createApprovalRequest(
+        taskID: String,
+        command: String,
+        riskLevel: String,
+        executionMode: CodexExecutionMode,
+        codexPath: String,
+        workspaceRoot: String,
+        sandboxMode: CodexCLISandboxMode
+    ) async throws -> CodexApproval {
         if backendMode == .simulatorDemo {
-            return createSimulatorDemoApprovalRequest(taskID: taskID, command: command, riskLevel: riskLevel)
+            return createSimulatorDemoApprovalRequest(
+                taskID: taskID,
+                command: command,
+                riskLevel: riskLevel,
+                executionMode: executionMode,
+                codexPath: codexPath,
+                workspaceRoot: workspaceRoot,
+                sandboxMode: sandboxMode
+            )
         }
 
         let approvalID = approvalRecordID(for: taskID)
@@ -275,6 +291,10 @@ final class CodexCloudStore {
                     command: command,
                     riskLevel: riskLevel,
                     status: .pending,
+                    executionMode: executionMode,
+                    codexPath: codexPath,
+                    workspaceRoot: workspaceRoot,
+                    sandboxMode: sandboxMode,
                     createdAt: now,
                     updatedAt: now
                 )
@@ -455,7 +475,15 @@ final class CodexCloudStore {
         _ = appendSimulatorDemoEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
     }
 
-    private func createSimulatorDemoApprovalRequest(taskID: String, command: String, riskLevel: String) -> CodexApproval {
+    private func createSimulatorDemoApprovalRequest(
+        taskID: String,
+        command: String,
+        riskLevel: String,
+        executionMode: CodexExecutionMode,
+        codexPath: String,
+        workspaceRoot: String,
+        sandboxMode: CodexCLISandboxMode
+    ) -> CodexApproval {
         if let existingApproval = approval(for: taskID) {
             return existingApproval
         }
@@ -467,6 +495,10 @@ final class CodexCloudStore {
             command: command,
             riskLevel: riskLevel,
             status: .pending,
+            executionMode: executionMode,
+            codexPath: codexPath,
+            workspaceRoot: workspaceRoot,
+            sandboxMode: sandboxMode,
             createdAt: now,
             updatedAt: now
         )

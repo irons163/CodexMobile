@@ -61,6 +61,34 @@ enum CodexApprovalStatus: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum CodexExecutionMode: String, Codable, CaseIterable, Identifiable {
+    case dryRun
+    case codexCLI
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dryRun: "Dry Run"
+        case .codexCLI: "Codex CLI"
+        }
+    }
+}
+
+enum CodexCLISandboxMode: String, Codable, CaseIterable, Identifiable {
+    case readOnly = "read-only"
+    case workspaceWrite = "workspace-write"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .readOnly: "Read Only"
+        case .workspaceWrite: "Workspace Write"
+        }
+    }
+}
+
 struct CodexDevice: Identifiable, Hashable, Codable {
     var id: String
     var name: String
@@ -94,6 +122,10 @@ struct CodexApproval: Identifiable, Hashable, Codable {
     var command: String
     var riskLevel: String
     var status: CodexApprovalStatus
+    var executionMode: CodexExecutionMode
+    var codexPath: String
+    var workspaceRoot: String
+    var sandboxMode: CodexCLISandboxMode
     var createdAt: Date
     var updatedAt: Date
 }
