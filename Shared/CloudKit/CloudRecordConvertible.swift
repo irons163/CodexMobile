@@ -132,12 +132,17 @@ extension CodexTaskEvent {
 
 extension CodexApproval {
     init(record: CKRecord) throws {
+        let statusRaw = try record.stringValue(CloudSchema.Field.status)
+        guard let status = CodexApprovalStatus(rawValue: statusRaw) else {
+            throw CloudRecordDecodeError.invalidField(CloudSchema.Field.status)
+        }
+
         self.init(
             id: record.recordID.recordName,
             taskID: try record.stringValue(CloudSchema.Field.taskID),
             command: try record.stringValue(CloudSchema.Field.command),
             riskLevel: try record.stringValue(CloudSchema.Field.riskLevel),
-            status: try record.stringValue(CloudSchema.Field.status),
+            status: status,
             createdAt: try record.dateValue(CloudSchema.Field.createdAt),
             updatedAt: try record.dateValue(CloudSchema.Field.updatedAt)
         )
@@ -149,7 +154,7 @@ extension CodexApproval {
         record[CloudSchema.Field.taskID] = taskID as CKRecordValue
         record[CloudSchema.Field.command] = command as CKRecordValue
         record[CloudSchema.Field.riskLevel] = riskLevel as CKRecordValue
-        record[CloudSchema.Field.status] = status as CKRecordValue
+        record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
         record[CloudSchema.Field.createdAt] = createdAt as CKRecordValue
         record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
         return record

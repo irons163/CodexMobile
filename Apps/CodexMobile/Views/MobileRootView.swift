@@ -69,7 +69,13 @@ struct MobileRootView: View {
             }
         } detail: {
             if let selectedTask {
-                TaskDetailView(task: selectedTask, events: store.events(for: selectedTask.id))
+                TaskDetailView(
+                    task: selectedTask,
+                    events: store.events(for: selectedTask.id),
+                    approval: store.approval(for: selectedTask.id)
+                ) { approval, status in
+                    await store.respondToApproval(approvalID: approval.id, status: status)
+                }
             } else {
                 ContentUnavailableView(
                     "No Tasks Yet",

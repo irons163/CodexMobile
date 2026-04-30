@@ -45,6 +45,22 @@ enum TaskEventKind: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum CodexApprovalStatus: String, Codable, CaseIterable, Identifiable {
+    case pending
+    case approved
+    case rejected
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pending: "Pending"
+        case .approved: "Approved"
+        case .rejected: "Rejected"
+        }
+    }
+}
+
 struct CodexDevice: Identifiable, Hashable, Codable {
     var id: String
     var name: String
@@ -77,7 +93,7 @@ struct CodexApproval: Identifiable, Hashable, Codable {
     var taskID: String
     var command: String
     var riskLevel: String
-    var status: String
+    var status: CodexApprovalStatus
     var createdAt: Date
     var updatedAt: Date
 }

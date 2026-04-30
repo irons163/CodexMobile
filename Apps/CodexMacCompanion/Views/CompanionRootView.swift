@@ -14,10 +14,15 @@ struct CompanionRootView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Queued For This Mac") {
-                    ForEach(store.queuedTasksForCurrentDevice()) { task in
-                        Text(task.prompt)
-                            .lineLimit(2)
+                Section("Waiting On This Mac") {
+                    ForEach(store.actionableTasksForCurrentDevice()) { task in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(task.prompt)
+                                .lineLimit(2)
+                            Text(task.status.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

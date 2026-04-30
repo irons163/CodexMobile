@@ -14,10 +14,10 @@ iCloud / CloudKit custom zone
         |
         v
 macOS companion app
-  polls CloudKit, executes a dry-run task runner, writes events back
+  polls CloudKit, requests approval, executes a dry-run task runner, writes events back
 ```
 
-This first version intentionally uses a dry-run executor. It proves the CloudKit relay loop before giving the Mac app permission to run local commands.
+This first version intentionally uses a dry-run executor behind an explicit mobile approval gate. It proves the CloudKit relay loop before giving the Mac app permission to run local commands.
 
 ## Files
 
@@ -52,8 +52,9 @@ This first version intentionally uses a dry-run executor. It proves the CloudKit
 1. Run `CodexMacCompanion` on the Mac. It registers the Mac as a companion device.
 2. Run `CodexMobile` on iPhone/iPad simulator or device signed into the same iCloud account.
 3. Tap `New Task`, select the Mac, and send a prompt.
-4. The Mac companion polls every 3 seconds and writes dry-run events back to CloudKit.
+4. The Mac companion polls every 3 seconds and changes the task to `Needs Approval`.
+5. Open the task on iOS, approve or reject the Mac approval request, then watch the dry-run timeline update.
 
 ## Next integration step
 
-Replace `DryRunCodexExecutor` with a real runner that calls Codex CLI or a local Codex session bridge. Keep it behind an approval gate before allowing file writes, package installs, git push, or other risky operations.
+Replace `DryRunCodexExecutor` with a real runner that calls Codex CLI or a local Codex session bridge. Keep the current approval gate before allowing file writes, package installs, git push, or other risky operations.

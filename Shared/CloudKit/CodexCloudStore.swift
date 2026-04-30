@@ -195,9 +195,13 @@ final class CodexCloudStore {
 
         let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
         let record = try await database.record(for: recordID)
-        record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
-        record[CloudSchema.Field.updatedAt] = Date() as CKRecordValue
-        _ = try await database.save(record)
+        let updatedAt = Date()
+        let applyStatus: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
+            record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        }
+        applyStatus(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyStatus)
         try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
         try await refreshAll()
     }
@@ -228,10 +232,127 @@ final class CodexCloudStore {
         events.filter { $0.taskID == taskID }.sorted { $0.sequence < $1.sequence }
     }
 
+    func approval(for taskID: String) -> CodexApproval? {
+        approvals
+            .filter { $0.taskID == taskID }
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .first
+    }
+
+    func actionableTasksForCurrentDevice() -> [CodexTask] {
+        tasks
+            .filter { task in
+                task.targetDeviceID == currentDeviceID && (task.status == .queued || task.status == .needsApproval)
+            }
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
     func queuedTasksForCurrentDevice() -> [CodexTask] {
         tasks
             .filter { $0.targetDeviceID == currentDeviceID && $0.status == .queued }
             .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    @discardableResult
+    func createApprovalRequest(taskID: String, command: String, riskLevel: String) async throws -> CodexApproval {
+        if backendMode == .simulatorDemo {
+            return createSimulatorDemoApprovalRequest(taskID: taskID, command: command, riskLevel: riskLevel)
+        }
+
+        let approvalID = approvalRecordID(for: taskID)
+        let recordID = CKRecord.ID(recordName: approvalID, zoneID: CloudSchema.zoneID)
+        let approval: CodexApproval
+
+        do {
+            let existingRecord = try await database.record(for: recordID)
+            approval = try CodexApproval(record: existingRecord)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                let now = Date()
+                let newApproval = CodexApproval(
+                    id: approvalID,
+                    taskID: taskID,
+                    command: command,
+                    riskLevel: riskLevel,
+                    status: .pending,
+                    createdAt: now,
+                    updatedAt: now
+                )
+                _ = try await database.save(newApproval.makeRecord())
+                approval = newApproval
+            } else {
+                throw error
+            }
+        }
+
+        upsertLocalApproval(approval)
+
+        if approval.status == .pending,
+           let task = tasks.first(where: { $0.id == taskID }),
+           task.status == .queued {
+            try await updateTaskStatus(taskID: taskID, status: .needsApproval)
+        }
+
+        if approval.status == .pending,
+           !events.contains(where: { $0.taskID == taskID && $0.kind == .approvalRequest }) {
+            try await appendEvent(
+                taskID: taskID,
+                kind: .approvalRequest,
+                message: "Mac companion requested approval before executor access: \(command)"
+            )
+        }
+
+        return approval
+    }
+
+    func updateApprovalStatus(approvalID: String, status: CodexApprovalStatus) async throws {
+        if backendMode == .simulatorDemo {
+            updateSimulatorDemoApprovalStatus(approvalID: approvalID, status: status)
+            return
+        }
+
+        let recordID = CKRecord.ID(recordName: approvalID, zoneID: CloudSchema.zoneID)
+        let record = try await database.record(for: recordID)
+        let taskID = try record.stringValue(CloudSchema.Field.taskID)
+        let updatedAt = Date()
+        let applyStatus: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
+            record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        }
+        applyStatus(record)
+        let savedRecord = try await saveRecordHandlingServerChange(record, applying: applyStatus)
+
+        if let approval = try? CodexApproval(record: savedRecord) {
+            upsertLocalApproval(approval)
+        }
+
+        try await appendEvent(
+            taskID: taskID,
+            kind: .status,
+            message: "Approval \(status.title.lowercased()) on mobile controller."
+        )
+        try await refreshAll()
+    }
+
+    func respondToApproval(approvalID: String, status: CodexApprovalStatus) async {
+        do {
+            try await updateApprovalStatus(approvalID: approvalID, status: status)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func upsertLocalApproval(_ approval: CodexApproval) {
+        if let index = approvals.firstIndex(where: { $0.id == approval.id }) {
+            approvals[index] = approval
+        } else {
+            approvals.append(approval)
+        }
+        approvals.sort { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func approvalRecordID(for taskID: String) -> String {
+        "approval-\(taskID)"
     }
 
     private func prepareCloudKit() async throws {
@@ -259,11 +380,29 @@ final class CodexCloudStore {
             }
         }
 
-        record[CloudSchema.Field.name] = device.name as CKRecordValue
-        record[CloudSchema.Field.role] = device.role.rawValue as CKRecordValue
-        record[CloudSchema.Field.lastSeenAt] = device.lastSeenAt as CKRecordValue
-        record[CloudSchema.Field.capabilities] = device.capabilities as CKRecordValue
-        _ = try await database.save(record)
+        let applyDevice: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.name] = device.name as CKRecordValue
+            record[CloudSchema.Field.role] = device.role.rawValue as CKRecordValue
+            record[CloudSchema.Field.lastSeenAt] = device.lastSeenAt as CKRecordValue
+            record[CloudSchema.Field.capabilities] = device.capabilities as CKRecordValue
+        }
+        applyDevice(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyDevice)
+    }
+
+    private func saveRecordHandlingServerChange(_ record: CKRecord, applying changes: (CKRecord) -> Void) async throws -> CKRecord {
+        do {
+            return try await database.save(record)
+        } catch {
+            guard let cloudError = error as? CKError,
+                  cloudError.code == .serverRecordChanged,
+                  let serverRecord = cloudError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord else {
+                throw error
+            }
+
+            changes(serverRecord)
+            return try await database.save(serverRecord)
+        }
     }
 
     private func activateSimulatorDemoIfNeeded(reason: String) -> Bool {
@@ -314,6 +453,38 @@ final class CodexCloudStore {
         tasks[index].status = status
         tasks[index].updatedAt = Date()
         _ = appendSimulatorDemoEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+    }
+
+    private func createSimulatorDemoApprovalRequest(taskID: String, command: String, riskLevel: String) -> CodexApproval {
+        if let existingApproval = approval(for: taskID) {
+            return existingApproval
+        }
+
+        let now = Date()
+        let approval = CodexApproval(
+            id: approvalRecordID(for: taskID),
+            taskID: taskID,
+            command: command,
+            riskLevel: riskLevel,
+            status: .pending,
+            createdAt: now,
+            updatedAt: now
+        )
+        approvals.insert(approval, at: 0)
+        updateSimulatorDemoTaskStatus(taskID: taskID, status: .needsApproval)
+        _ = appendSimulatorDemoEvent(taskID: taskID, kind: .approvalRequest, message: "Simulator approval requested: \(command)")
+        return approval
+    }
+
+    private func updateSimulatorDemoApprovalStatus(approvalID: String, status: CodexApprovalStatus) {
+        guard let index = approvals.firstIndex(where: { $0.id == approvalID }) else { return }
+        approvals[index].status = status
+        approvals[index].updatedAt = Date()
+        _ = appendSimulatorDemoEvent(
+            taskID: approvals[index].taskID,
+            kind: .status,
+            message: "Approval \(status.title.lowercased()) in simulator demo mode."
+        )
     }
 
     @discardableResult
