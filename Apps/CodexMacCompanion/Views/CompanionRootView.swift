@@ -5,6 +5,7 @@ struct CompanionRootView: View {
     @State private var agent: CompanionAgent?
     @State private var helperService = CodexHelperServiceController()
     @State private var pendingHelperAction: HelperServiceAction?
+    @State private var historyImportState = HistoryImportState.idle
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
     @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
     @AppStorage("Companion.workspaceRoot") private var workspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
@@ -47,6 +48,7 @@ struct CompanionRootView: View {
                 header
                 executorSettings
                 controls
+                historyImportPanel
                 taskTable
                 Spacer()
             }
@@ -209,6 +211,68 @@ struct CompanionRootView: View {
         }
     }
 
+    private var historyImportPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Mac Codex History", systemImage: "clock.arrow.circlepath")
+                        .font(.headline)
+                    Text("Imports local Codex session metadata into your private CloudKit zone: title, workspace, model, and timestamps. Full transcript text stays on this Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button {
+                    importCodexHistory()
+                } label: {
+                    Label("Import Metadata", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(historyImportState.isImporting)
+            }
+
+            switch historyImportState {
+            case .idle:
+                Text("Imported sessions appear in the iOS app after a manual sync.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .importing:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Scanning ~/.codex and syncing metadata...")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            case .success(let count):
+                Label("Synced \(count) Codex history sessions.", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+            case .failure(let message):
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding()
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func importCodexHistory() {
+        historyImportState = .importing
+        Task {
+            do {
+                let sessions = try CodexHistoryImporter().loadSessions(sourceDeviceID: store.currentDeviceID)
+                try await store.upsertHistorySessions(sessions)
+                historyImportState = .success(sessions.count)
+            } catch {
+                historyImportState = .failure(error.localizedDescription)
+            }
+        }
+    }
+
     private var taskTable: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Recent Tasks")
@@ -226,6 +290,20 @@ struct CompanionRootView: View {
                 }
             }
         }
+    }
+}
+
+private enum HistoryImportState: Equatable {
+    case idle
+    case importing
+    case success(Int)
+    case failure(String)
+
+    var isImporting: Bool {
+        if case .importing = self {
+            return true
+        }
+        return false
     }
 }
 

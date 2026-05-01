@@ -105,6 +105,40 @@ extension CodexTask {
     }
 }
 
+extension CodexHistorySession {
+    init(record: CKRecord) throws {
+        self.init(
+            id: record.recordID.recordName,
+            codexSessionID: try record.stringValue(CloudSchema.Field.codexSessionID),
+            sourceDeviceID: try record.stringValue(CloudSchema.Field.sourceDeviceID),
+            title: try record.stringValue(CloudSchema.Field.title),
+            workspaceRoot: record.optionalStringValue(CloudSchema.Field.workspaceRoot) ?? "",
+            model: record.optionalStringValue(CloudSchema.Field.model) ?? "unknown",
+            createdAt: try record.dateValue(CloudSchema.Field.createdAt),
+            updatedAt: try record.dateValue(CloudSchema.Field.updatedAt),
+            syncedAt: try record.dateValue(CloudSchema.Field.syncedAt)
+        )
+    }
+
+    func makeRecord() -> CKRecord {
+        let recordID = CKRecord.ID(recordName: id, zoneID: CloudSchema.zoneID)
+        let record = CKRecord(recordType: CloudSchema.RecordType.historySession, recordID: recordID)
+        write(to: record)
+        return record
+    }
+
+    func write(to record: CKRecord) {
+        record[CloudSchema.Field.codexSessionID] = codexSessionID as CKRecordValue
+        record[CloudSchema.Field.sourceDeviceID] = sourceDeviceID as CKRecordValue
+        record[CloudSchema.Field.title] = title as CKRecordValue
+        record[CloudSchema.Field.workspaceRoot] = workspaceRoot as CKRecordValue
+        record[CloudSchema.Field.model] = model as CKRecordValue
+        record[CloudSchema.Field.createdAt] = createdAt as CKRecordValue
+        record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        record[CloudSchema.Field.syncedAt] = syncedAt as CKRecordValue
+    }
+}
+
 extension CodexTaskEvent {
     init(record: CKRecord) throws {
         let kindRaw = try record.stringValue(CloudSchema.Field.kind)

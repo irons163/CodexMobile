@@ -45,6 +45,7 @@ final class CodexCloudStore {
     private(set) var tasks: [CodexTask] = []
     private(set) var events: [CodexTaskEvent] = []
     private(set) var approvals: [CodexApproval] = []
+    private(set) var historySessions: [CodexHistorySession] = []
     private(set) var isSyncing = false
     private(set) var lastErrorMessage: String?
     private(set) var backendMode: CodexCloudBackendMode = .cloudKit
@@ -93,7 +94,7 @@ final class CodexCloudStore {
         }
     }
 
-    func refreshAll() async throws {
+    func refreshAll(includeHistory: Bool = true) async throws {
         guard backendMode == .cloudKit else {
             refreshSimulatorDemoDevices()
             return
@@ -106,18 +107,20 @@ final class CodexCloudStore {
         async let fetchedTasks = fetchTasks()
         async let fetchedEvents = fetchEvents()
         async let fetchedApprovals = fetchApprovals()
+        async let fetchedHistory = fetchHistorySessionsIfNeeded(includeHistory)
 
         devices = try await fetchedDevices.sorted { $0.lastSeenAt > $1.lastSeenAt }
         tasks = try await fetchedTasks.sorted { $0.updatedAt > $1.updatedAt }
         events = try await fetchedEvents.sorted { ($0.taskID, $0.sequence) < ($1.taskID, $1.sequence) }
         approvals = try await fetchedApprovals.sorted { $0.updatedAt > $1.updatedAt }
+        historySessions = try await fetchedHistory.sorted { $0.updatedAt > $1.updatedAt }
         lastErrorMessage = nil
         statusMessage = nil
     }
 
-    func syncNow() async {
+    func syncNow(includeHistory: Bool = true) async {
         do {
-            try await refreshAll()
+            try await refreshAll(includeHistory: includeHistory)
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit sync failed in the simulator: \(error.localizedDescription)") {
                 return
@@ -137,6 +140,7 @@ final class CodexCloudStore {
         tasks = []
         events = []
         approvals = []
+        historySessions = []
 
         await bootstrap()
     }
@@ -177,7 +181,7 @@ final class CodexCloudStore {
         do {
             _ = try await database.save(task.makeRecord())
             try await appendEvent(taskID: task.id, kind: .status, message: "Task queued for Mac companion.")
-            try await refreshAll()
+            try await refreshAll(includeHistory: false)
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit task creation failed in the simulator: \(error.localizedDescription)") {
                 return createSimulatorDemoTask(prompt: prompt, targetDeviceID: targetDeviceID, workspaceAlias: workspaceAlias)
@@ -185,6 +189,23 @@ final class CodexCloudStore {
             throw error
         }
         return task
+    }
+
+    func upsertHistorySessions(_ sessions: [CodexHistorySession]) async throws {
+        if backendMode == .simulatorDemo {
+            historySessions = sessions.sorted { $0.updatedAt > $1.updatedAt }
+            return
+        }
+
+        for session in sessions {
+            let record = session.makeRecord()
+            _ = try await saveRecordHandlingServerChange(record) { serverRecord in
+                session.write(to: serverRecord)
+            }
+        }
+
+        historySessions = try await fetchHistorySessions().sorted { $0.updatedAt > $1.updatedAt }
+        lastErrorMessage = nil
     }
 
     func updateTaskStatus(taskID: String, status: CodexTaskStatus) async throws {
@@ -203,7 +224,7 @@ final class CodexCloudStore {
         applyStatus(record)
         _ = try await saveRecordHandlingServerChange(record, applying: applyStatus)
         try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
-        try await refreshAll()
+        try await refreshAll(includeHistory: false)
     }
 
     @discardableResult
@@ -351,7 +372,7 @@ final class CodexCloudStore {
             kind: .status,
             message: "Approval \(status.title.lowercased()) on mobile controller."
         )
-        try await refreshAll()
+        try await refreshAll(includeHistory: false)
     }
 
     func respondToApproval(approvalID: String, status: CodexApprovalStatus) async {
@@ -562,6 +583,15 @@ final class CodexCloudStore {
 
     private func fetchApprovals() async throws -> [CodexApproval] {
         try await fetchRecords(recordType: CloudSchema.RecordType.approval).compactMap { try? CodexApproval(record: $0) }
+    }
+
+    private func fetchHistorySessionsIfNeeded(_ includeHistory: Bool) async throws -> [CodexHistorySession] {
+        guard includeHistory else { return historySessions }
+        return try await fetchHistorySessions()
+    }
+
+    private func fetchHistorySessions() async throws -> [CodexHistorySession] {
+        try await fetchRecords(recordType: CloudSchema.RecordType.historySession).compactMap { try? CodexHistorySession(record: $0) }
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {

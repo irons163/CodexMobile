@@ -17,6 +17,7 @@
 		3F9F21741475A90C0ABBA3EA /* CodexHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDE9516EADB1B90E38DB061F /* CodexHelperProtocol.swift */; };
 		48FEB2BE055B3E1A3816C403 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49E98C579DB95204A6803934 /* TaskDetailView.swift */; };
 		49959FA95E0E3C1C056C2783 /* CodexCloudStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */; };
+		4A9927042FA52AA00011B233 /* CodexHistoryImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */; };
 		630F62CC5BFAA24A489E2672 /* CloudRecordConvertible.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17FE8E1EE539A0BE821BAAD5 /* CloudRecordConvertible.swift */; };
 		845BE852A2C0A4F41AC713DB /* CodexMacHelper in Resources */ = {isa = PBXBuildFile; fileRef = 0E422FD7D90F24E160589E3E /* CodexMacHelper */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		91952D07CD54D27531420C26 /* CodexHelperClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */; };
@@ -44,12 +45,13 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		0E422FD7D90F24E160589E3E /* CodexMacHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = CodexMacHelper; sourceTree = BUILT_PRODUCTS_DIR; };
+		0E422FD7D90F24E160589E3E /* CodexMacHelper */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = text; path = CodexMacHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		17FE8E1EE539A0BE821BAAD5 /* CloudRecordConvertible.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudRecordConvertible.swift; sourceTree = "<group>"; };
 		20889ED8902A8B8EE636DFFD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		33DF9437DCCAC5D0D92E1DEC /* CloudSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSchema.swift; sourceTree = "<group>"; };
 		49E98C579DB95204A6803934 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
-		4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CodexMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHistoryImporter.swift; sourceTree = "<group>"; };
+		4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; name = CodexMobile.app; path = "Codex Mobile.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		5577916650693CCFE0059F04 /* DryRunCodexExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DryRunCodexExecutor.swift; sourceTree = "<group>"; };
 		5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexCloudStore.swift; sourceTree = "<group>"; };
 		5C5CF96F9737C5AF290EB68D /* CodexMacCompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexMacCompanionApp.swift; sourceTree = "<group>"; };
@@ -58,7 +60,7 @@
 		7A9D64F0E053A70EE41CC3DB /* CodexMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexMobileApp.swift; sourceTree = "<group>"; };
 		B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHelperClient.swift; sourceTree = "<group>"; };
 		BB1F90DC5F1D92507B18735F /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
-		BB3DB97990B88383A57AD679 /* CodexMacCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CodexMacCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB3DB97990B88383A57AD679 /* CodexMacCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = CodexMacCompanion.app; path = "Codex Mac Companion.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		C07F9A1F5C043408C48A064D /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
 		C252CFAD68ED66034E0988A4 /* TaskComposerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskComposerView.swift; sourceTree = "<group>"; };
 		D5E963CC886FF18168284940 /* CompanionAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionAgent.swift; sourceTree = "<group>"; };
@@ -167,6 +169,7 @@
 				B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */,
 				D5E963CC886FF18168284940 /* CompanionAgent.swift */,
 				5577916650693CCFE0059F04 /* DryRunCodexExecutor.swift */,
+				4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */,
 			);
 			path = Agent;
 			sourceTree = "<group>";
@@ -358,6 +361,7 @@
 				CF3A6AEB86506A31797DA552 /* CodexMacCompanionApp.swift in Sources */,
 				C9ABF11B9368B0016EE3ED4F /* CodexModels.swift in Sources */,
 				0D340F8F7390C597D65F45A5 /* CompanionAgent.swift in Sources */,
+				4A9927042FA52AA00011B233 /* CodexHistoryImporter.swift in Sources */,
 				BB253A178B9D204E7A6AFB70 /* CompanionRootView.swift in Sources */,
 				24717CC9A57B8CCE57328E90 /* DeviceIdentity.swift in Sources */,
 				A76286D79BAC706B17550DB3 /* DryRunCodexExecutor.swift in Sources */,

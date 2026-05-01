@@ -12,6 +12,7 @@ enum CloudSchema {
         static let task = "Task"
         static let taskEvent = "TaskEvent"
         static let approval = "Approval"
+        static let historySession = "HistorySession"
     }
 
     enum Field {
@@ -22,6 +23,10 @@ enum CloudSchema {
         static let targetDeviceID = "targetDeviceID"
         static let workspaceAlias = "workspaceAlias"
         static let prompt = "prompt"
+        static let title = "title"
+        static let sourceDeviceID = "sourceDeviceID"
+        static let codexSessionID = "codexSessionID"
+        static let model = "model"
         static let status = "status"
         static let createdAt = "createdAt"
         static let updatedAt = "updatedAt"
@@ -35,5 +40,6 @@ enum CloudSchema {
         static let codexPath = "codexPath"
         static let workspaceRoot = "workspaceRoot"
         static let sandboxMode = "sandboxMode"
+        static let syncedAt = "syncedAt"
     }
 }

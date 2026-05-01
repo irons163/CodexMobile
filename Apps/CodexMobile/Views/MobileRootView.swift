@@ -26,7 +26,7 @@ struct MobileRootView: View {
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
-                await store.syncNow()
+                await store.syncNow(includeHistory: false)
             }
         }
         .overlay(alignment: .bottom) {
@@ -41,6 +41,7 @@ struct MobileRootView: View {
             Section {
                 DashboardHeroCard(
                     taskCount: store.tasks.count,
+                    historyCount: store.historySessions.count,
                     macCount: macCompanions.count,
                     backendMode: store.backendMode,
                     isSyncing: store.isSyncing
@@ -72,6 +73,20 @@ struct MobileRootView: View {
                 }
             } header: {
                 SectionHeader(title: "Tasks", count: store.tasks.count)
+            }
+
+            Section {
+                if store.historySessions.isEmpty {
+                    EmptyHistoryCard()
+                        .listCardRow()
+                } else {
+                    ForEach(store.historySessions) { session in
+                        HistorySessionRow(session: session)
+                            .listCardRow()
+                    }
+                }
+            } header: {
+                SectionHeader(title: "Mac Codex History", count: store.historySessions.count)
             }
 
             Section {
@@ -140,6 +155,7 @@ struct MobileRootView: View {
 
 private struct DashboardHeroCard: View {
     let taskCount: Int
+    let historyCount: Int
     let macCount: Int
     let backendMode: CodexCloudBackendMode
     let isSyncing: Bool
@@ -169,10 +185,13 @@ private struct DashboardHeroCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     DashboardPill(icon: "terminal", text: "\(taskCount) tasks")
-                    DashboardPill(icon: "desktopcomputer", text: "\(macCount) Macs")
+                    DashboardPill(icon: "clock.arrow.circlepath", text: "\(historyCount) history")
                 }
 
-                DashboardPill(icon: "icloud", text: backendMode.title)
+                HStack(spacing: 8) {
+                    DashboardPill(icon: "desktopcomputer", text: "\(macCount) Macs")
+                    DashboardPill(icon: "icloud", text: backendMode.title)
+                }
             }
         }
         .padding(18)
@@ -255,6 +274,57 @@ private struct EmptyTasksCard: View {
                 Label("Create first task", systemImage: "plus")
             }
             .buttonStyle(.borderedProminent)
+        }
+        .dashboardCard()
+    }
+}
+
+private struct EmptyHistoryCard: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("No Mac history imported", systemImage: "clock.badge.questionmark")
+                .font(.headline.weight(.bold))
+
+            Text("Open the macOS companion and run Import Metadata to sync Codex session titles, workspaces, models, and timestamps through CloudKit.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .dashboardCard()
+    }
+}
+
+private struct HistorySessionRow: View {
+    let session: CodexHistorySession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Label(session.workspaceDisplayName, systemImage: "folder")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text(session.model)
+                    .font(.caption2.weight(.bold))
+                    .textCase(.uppercase)
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.blue.opacity(0.12), in: Capsule())
+            }
+
+            Text(session.title)
+                .font(.headline.weight(.semibold))
+                .lineLimit(2)
+
+            HStack(spacing: 10) {
+                Text(session.updatedAt, style: .relative)
+                Text(session.shortSessionID)
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
         }
         .dashboardCard()
     }
@@ -450,6 +520,17 @@ struct StatusBadge: View {
 
     private var background: Color {
         foreground.opacity(0.14)
+    }
+}
+
+private extension CodexHistorySession {
+    var workspaceDisplayName: String {
+        let name = URL(fileURLWithPath: workspaceRoot).lastPathComponent
+        return name.isEmpty ? "Unknown workspace" : name
+    }
+
+    var shortSessionID: String {
+        String(codexSessionID.prefix(8))
     }
 }
 

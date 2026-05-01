@@ -107,6 +107,18 @@ struct CodexTask: Identifiable, Hashable, Codable {
     var updatedAt: Date
 }
 
+struct CodexHistorySession: Identifiable, Hashable, Codable, Sendable {
+    var id: String
+    var codexSessionID: String
+    var sourceDeviceID: String
+    var title: String
+    var workspaceRoot: String
+    var model: String
+    var createdAt: Date
+    var updatedAt: Date
+    var syncedAt: Date
+}
+
 struct CodexTaskEvent: Identifiable, Hashable, Codable {
     var id: String
     var taskID: String

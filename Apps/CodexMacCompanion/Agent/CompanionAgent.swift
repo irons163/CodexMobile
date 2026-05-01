@@ -41,7 +41,7 @@ final class CompanionAgent {
     func tick() async {
         lastTick = Date()
         await store.heartbeat()
-        await store.syncNow()
+        await store.syncNow(includeHistory: false)
 
         guard let nextTask = store.actionableTasksForCurrentDevice().first else { return }
         await handle(nextTask)
