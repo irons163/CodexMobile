@@ -7,38 +7,72 @@ struct TaskDetailView: View {
     let onApprovalResponse: @MainActor (CodexApproval, CodexApprovalStatus) async -> Void
 
     @State private var isRespondingToApproval = false
+    @State private var expandedEventIDs: Set<CodexTaskEvent.ID> = []
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 header
                 approvalSection
                 promptCard
                 eventTimeline
             }
-            .padding()
-            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 760, alignment: .leading)
         }
-        .navigationTitle(task.workspaceAlias)
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Task")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
                 StatusBadge(status: task.status)
                 Spacer()
-                Text(task.updatedAt, style: .relative)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                    Text(task.updatedAt, style: .relative)
+                }
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
             }
 
-            Text("CloudKit relay task")
-                .font(.largeTitle.weight(.bold))
+            VStack(alignment: .leading, spacing: 14) {
+                Text("CloudKit relay task")
+                    .font(.system(size: 32, weight: .black, design: .rounded))
+                    .lineLimit(2)
 
-            Text("Target: \(task.targetDeviceID)")
-                .font(.footnote.monospaced())
-                .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    MetaPill(icon: "folder", text: task.workspaceAlias)
+                    MetaPill(icon: "desktopcomputer", text: task.targetDeviceID)
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color.blue.opacity(0.10),
+                        Color.green.opacity(0.08),
+                        Color(.secondarySystemGroupedBackground)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+            )
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "sparkles")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.blue.opacity(0.26))
+                    .padding(18)
+            }
         }
+        .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -46,129 +80,101 @@ struct TaskDetailView: View {
         if let approval {
             approvalCard(approval)
         } else if task.status == .needsApproval {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Approval", systemImage: "hand.raised")
-                    .font(.headline)
-                Text("Waiting for the Mac companion to finish writing the approval request.")
+            InfoCard(icon: "hand.raised", title: "Waiting for approval", tint: .orange) {
+                Text("The Mac companion is preparing an approval request.")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
     }
 
     private func approvalCard(_ approval: CodexApproval) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Mac Approval Request", systemImage: "hand.raised.fill")
-                    .font(.headline)
-                Spacer()
-                ApprovalStatusBadge(status: approval.status)
-            }
+        InfoCard(icon: "hand.raised.fill", title: "Mac approval", trailing: {
+            ApprovalStatusBadge(status: approval.status)
+        }, tint: approval.status.tint) {
+            VStack(alignment: .leading, spacing: 12) {
+                commandSummary(approval)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Executor access")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(approval.command)
-                    .font(.body.monospaced())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding()
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-            Label("Risk: \(approval.riskLevel.capitalized)", systemImage: "exclamationmark.shield")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-
-            if approval.executionMode == .codexCLI {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Mode: \(approval.executionMode.title)")
-                    Text("Workspace: \(approval.workspaceRoot)")
-                    Text("Sandbox: \(approval.sandboxMode.title)")
-                }
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-            }
-
-            if approval.status == .pending {
-                HStack {
-                    Button("Reject", role: .destructive) {
-                        respond(to: approval, with: .rejected)
+                HStack(spacing: 10) {
+                    MetaPill(icon: "shield", text: "Risk: \(approval.riskLevel.capitalized)")
+                    if approval.executionMode == .codexCLI {
+                        MetaPill(icon: "terminal", text: approval.sandboxMode.title)
                     }
-                    .buttonStyle(.bordered)
-
-                    Button("Approve") {
-                        respond(to: approval, with: .approved)
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
-                .disabled(isRespondingToApproval)
-            } else {
-                Text("This approval was \(approval.status.title.lowercased()).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+
+                if approval.status == .pending {
+                    HStack(spacing: 10) {
+                        Button("Reject", role: .destructive) {
+                            respond(to: approval, with: .rejected)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button("Approve") {
+                            respond(to: approval, with: .approved)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .disabled(isRespondingToApproval)
+                } else {
+                    Text("This approval was \(approval.status.title.lowercased()).")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func commandSummary(_ approval: CodexApproval) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DetailRow(label: "Command", value: "codex exec")
+            DetailRow(label: "Binary", value: approval.codexPath)
+            DetailRow(label: "Workspace", value: approval.workspaceRoot)
+            DetailRow(label: "Mode", value: approval.executionMode.title)
+        }
+        .padding(12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var promptCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Prompt", systemImage: "text.bubble")
-                .font(.headline)
+        InfoCard(icon: "text.bubble", title: "Prompt", tint: .primary) {
             Text(task.prompt)
+                .font(.body)
+                .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .textSelection(.enabled)
         }
     }
 
     private var eventTimeline: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Timeline", systemImage: "waveform.path.ecg")
-                .font(.headline)
+                .font(.title3.weight(.bold))
+                .padding(.top, 4)
 
             if events.isEmpty {
                 ContentUnavailableView("No Events", systemImage: "clock", description: Text("The Mac companion has not written any updates yet."))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             } else {
-                ForEach(events) { event in
-                    HStack(alignment: .top, spacing: 12) {
-                        Circle()
-                            .fill(color(for: event.kind))
-                            .frame(width: 10, height: 10)
-                            .padding(.top, 6)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(event.kind.rawValue)
-                                    .font(.caption.weight(.bold))
-                                    .textCase(.uppercase)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(event.createdAt, style: .time)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(event.message)
-                                .font(.body.monospaced())
-                        }
-                        .padding()
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(events) { event in
+                        TimelineEventCard(
+                            event: event,
+                            isExpanded: expandedEventIDs.contains(event.id),
+                            onToggleExpanded: { toggleEvent(event.id) }
+                        )
                     }
                 }
             }
         }
     }
 
-    private func color(for kind: TaskEventKind) -> Color {
-        switch kind {
-        case .status: .blue
-        case .log: .green
-        case .error: .red
-        case .approvalRequest: .purple
+    private func toggleEvent(_ eventID: CodexTaskEvent.ID) {
+        if expandedEventIDs.contains(eventID) {
+            expandedEventIDs.remove(eventID)
+        } else {
+            expandedEventIDs.insert(eventID)
         }
     }
 
@@ -182,6 +188,174 @@ struct TaskDetailView: View {
     }
 }
 
+private struct InfoCard<Content: View, Trailing: View>: View {
+    var icon: String
+    var title: String
+    var trailing: () -> Trailing
+    var tint: Color
+    var content: () -> Content
+
+    init(
+        icon: String,
+        title: String,
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() },
+        tint: Color,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.icon = icon
+        self.title = title
+        self.trailing = trailing
+        self.tint = tint
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.headline)
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 26)
+                    .background(tint.opacity(0.12), in: Circle())
+                Text(title)
+                    .font(.headline.weight(.bold))
+                Spacer(minLength: 8)
+                trailing()
+            }
+
+            content()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.05))
+        }
+    }
+}
+
+private struct DetailRow: View {
+    var label: String
+    var value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2.weight(.bold))
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MetaPill: View {
+    var icon: String
+    var text: String
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+    }
+}
+
+private struct TimelineEventCard: View {
+    let event: CodexTaskEvent
+    let isExpanded: Bool
+    let onToggleExpanded: () -> Void
+
+    private var isLong: Bool {
+        event.message.count > 360 || event.message.split(separator: "\n").count > 8
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(spacing: 0) {
+                Circle()
+                    .fill(event.kind.tint)
+                    .frame(width: 9, height: 9)
+                    .overlay {
+                        Circle().stroke(.background, lineWidth: 2)
+                    }
+                Rectangle()
+                    .fill(event.kind.tint.opacity(0.18))
+                    .frame(width: 2)
+            }
+            .frame(width: 14)
+            .padding(.top, 18)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(event.kind.displayTitle)
+                        .font(.caption2.weight(.black))
+                        .textCase(.uppercase)
+                        .foregroundStyle(event.kind.tint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(event.kind.tint.opacity(0.12), in: Capsule())
+
+                    Spacer(minLength: 8)
+
+                    Text(event.createdAt, style: .time)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                eventMessage
+
+                if isLong {
+                    Button(isExpanded ? "Show less" : "Show full output") {
+                        onToggleExpanded()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(event.kind.tint)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.05))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var eventMessage: some View {
+        if event.kind == .log || event.message.contains("\n") {
+            Text(event.message)
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .lineSpacing(3)
+                .lineLimit(isExpanded || !isLong ? nil : 8)
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } else {
+            Text(event.message)
+                .font(.subheadline)
+                .lineSpacing(2)
+                .lineLimit(isExpanded || !isLong ? nil : 4)
+                .textSelection(.enabled)
+        }
+    }
+}
+
 private struct ApprovalStatusBadge: View {
     let status: CodexApprovalStatus
 
@@ -189,17 +363,151 @@ private struct ApprovalStatusBadge: View {
         Text(status.title)
             .font(.caption2.weight(.bold))
             .textCase(.uppercase)
-            .foregroundStyle(foreground)
+            .foregroundStyle(status.tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(foreground.opacity(0.14), in: Capsule())
+            .background(status.tint.opacity(0.14), in: Capsule())
+    }
+}
+
+private extension TaskEventKind {
+    var displayTitle: String {
+        switch self {
+        case .status: "Status"
+        case .log: "Log"
+        case .error: "Error"
+        case .approvalRequest: "Approval"
+        }
     }
 
-    private var foreground: Color {
-        switch status {
+    var tint: Color {
+        switch self {
+        case .status: .blue
+        case .log: .green
+        case .error: .red
+        case .approvalRequest: .purple
+        }
+    }
+}
+
+private extension CodexApprovalStatus {
+    var tint: Color {
+        switch self {
         case .pending: .orange
         case .approved: .green
         case .rejected: .red
         }
     }
 }
+
+#if DEBUG
+extension TaskDetailView {
+    static var sampleHarness: some View {
+        NavigationStack {
+            TaskDetailView(
+                task: sampleTask,
+                events: sampleEvents,
+                approval: sampleApproval
+            ) { _, _ in }
+        }
+    }
+
+    private static var sampleTask: CodexTask {
+        let now = Date()
+        return CodexTask(
+            id: "sample-task",
+            targetDeviceID: "55A95F53-294E-4804-AF58-B0B508169A65",
+            workspaceAlias: "default",
+            prompt: "Refine the Codex Mobile task detail UI and make long CLI output readable on iPhone.",
+            status: .done,
+            createdAt: now.addingTimeInterval(-193),
+            updatedAt: now
+        )
+    }
+
+    private static var sampleApproval: CodexApproval {
+        let now = Date()
+        return CodexApproval(
+            id: "sample-approval",
+            taskID: "sample-task",
+            command: "Run `codex exec` at /opt/homebrew/bin/codex in /Users/phil/Documents/CodexMobile using Read Only sandbox.",
+            riskLevel: "medium",
+            status: .approved,
+            executionMode: .codexCLI,
+            codexPath: "/opt/homebrew/bin/codex",
+            workspaceRoot: "/Users/phil/Documents/CodexMobile",
+            sandboxMode: .readOnly,
+            createdAt: now.addingTimeInterval(-160),
+            updatedAt: now.addingTimeInterval(-120)
+        )
+    }
+
+    private static var sampleEvents: [CodexTaskEvent] {
+        let now = Date()
+        return [
+            CodexTaskEvent(
+                id: "sample-event-1",
+                taskID: "sample-task",
+                sequence: 1,
+                kind: .status,
+                message: "Task queued for Mac companion.",
+                createdAt: now.addingTimeInterval(-193)
+            ),
+            CodexTaskEvent(
+                id: "sample-event-2",
+                taskID: "sample-task",
+                sequence: 2,
+                kind: .approvalRequest,
+                message: "Mac companion requested approval before executor access.",
+                createdAt: now.addingTimeInterval(-150)
+            ),
+            CodexTaskEvent(
+                id: "sample-event-3",
+                taskID: "sample-task",
+                sequence: 3,
+                kind: .status,
+                message: "Approval approved on mobile controller.",
+                createdAt: now.addingTimeInterval(-118)
+            ),
+            CodexTaskEvent(
+                id: "sample-event-4",
+                taskID: "sample-task",
+                sequence: 4,
+                kind: .log,
+                message: """
+                Starting codex exec
+                workdir: /Users/phil/Documents/CodexMobile
+                model: gpt-5.5
+                provider: openai
+                approval: never
+                sandbox: read-only
+                reasoning effort: xhigh
+
+                user
+                Refine the Codex Mobile task detail UI.
+
+                codex
+                I will inspect the SwiftUI layout, reduce the oversized monospace blocks, and make timeline updates easier to scan.
+                """,
+                createdAt: now.addingTimeInterval(-88)
+            ),
+            CodexTaskEvent(
+                id: "sample-event-5",
+                taskID: "sample-task",
+                sequence: 5,
+                kind: .log,
+                message: "Codex CLI finished successfully.",
+                createdAt: now.addingTimeInterval(-20)
+            ),
+            CodexTaskEvent(
+                id: "sample-event-6",
+                taskID: "sample-task",
+                sequence: 6,
+                kind: .status,
+                message: "Status changed to Done.",
+                createdAt: now
+            )
+        ]
+    }
+}
+#endif

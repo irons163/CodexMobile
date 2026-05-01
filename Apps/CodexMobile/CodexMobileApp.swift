@@ -6,10 +6,22 @@ struct CodexMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MobileRootView(store: store)
-                .task {
-                    await store.bootstrap()
-                }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-CodexMobileSampleTask") {
+                TaskDetailView.sampleHarness
+            } else {
+                mobileRoot
+            }
+            #else
+            mobileRoot
+            #endif
         }
+    }
+
+    private var mobileRoot: some View {
+        MobileRootView(store: store)
+            .task {
+                await store.bootstrap()
+            }
     }
 }
