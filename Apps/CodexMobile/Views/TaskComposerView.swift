@@ -7,51 +7,49 @@ struct TaskComposerView: View {
     @State private var workspaceAlias = "default"
     @State private var selectedDeviceID: String?
     @State private var isSubmitting = false
+    @FocusState private var isPromptFocused: Bool
 
     private var macDevices: [CodexDevice] {
         store.devices.filter { $0.role == .macCompanion }
     }
 
+    private var selectedMacDevice: CodexDevice? {
+        macDevices.first { $0.id == (selectedDeviceID ?? macDevices.first?.id) }
+    }
+
+    private var trimmedPrompt: String {
+        prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSend: Bool {
+        !trimmedPrompt.isEmpty && !macDevices.isEmpty && !isSubmitting
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Target Mac") {
-                    if macDevices.isEmpty {
-                        NoMacCompanionView(store: store)
-                    } else {
-                        Picker("Device", selection: Binding(get: {
-                            selectedDeviceID ?? macDevices.first?.id
-                        }, set: { selectedDeviceID = $0 })) {
-                            ForEach(macDevices) { device in
-                                Text(device.name).tag(Optional(device.id))
-                            }
-                        }
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    composerHero
+                    targetMacCard
+                    workspaceCard
+                    promptCard
+                    safetyCard
                 }
-
-                Section("Workspace") {
-                    TextField("Alias", text: $workspaceAlias)
-                        .textInputAutocapitalization(.never)
-                }
-
-                Section("Prompt") {
-                    TextEditor(text: $prompt)
-                        .frame(minHeight: 180)
-                        .textInputAutocapitalization(.sentences)
-                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
             }
-            .navigationTitle("New Codex Task")
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("New Task")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
-                        submit()
-                    }
-                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || macDevices.isEmpty || isSubmitting)
-                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                sendBar
             }
             .task {
                 if store.backendMode == .simulatorDemo && prompt.isEmpty {
@@ -61,13 +59,185 @@ struct TaskComposerView: View {
         }
     }
 
+    private var composerHero: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Hand off work")
+                .font(.caption.weight(.bold))
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
+
+            Text("Tell your Mac what to do next.")
+                .font(.system(size: 30, weight: .black, design: .rounded))
+                .lineLimit(2)
+
+            Text("Tasks are relayed through CloudKit, then the Mac companion requests approval before running Codex.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color.blue.opacity(0.14),
+                    Color.green.opacity(0.09),
+                    Color(.secondarySystemGroupedBackground)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+        )
+        .overlay(alignment: .topTrailing) {
+            Image(systemName: "paperplane.fill")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(.blue.opacity(0.28))
+                .padding(18)
+        }
+    }
+
+    @ViewBuilder
+    private var targetMacCard: some View {
+        ComposerCard(icon: "desktopcomputer", title: "Target Mac", tint: .blue) {
+            if macDevices.isEmpty {
+                NoMacCompanionView(store: store)
+            } else if let selectedMacDevice {
+                VStack(alignment: .leading, spacing: 12) {
+                    Menu {
+                        ForEach(macDevices) { device in
+                            Button(device.name) {
+                                selectedDeviceID = device.id
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "macbook.and.iphone")
+                                .font(.headline)
+                                .foregroundStyle(.blue)
+                                .frame(width: 38, height: 38)
+                                .background(.blue.opacity(0.12), in: Circle())
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(selectedMacDevice.name)
+                                    .font(.headline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("Seen \(selectedMacDevice.lastSeenAt, style: .relative)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var workspaceCard: some View {
+        ComposerCard(icon: "folder", title: "Workspace", tint: .green) {
+            TextField("default", text: $workspaceAlias)
+                .font(.headline)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private var promptCard: some View {
+        ComposerCard(icon: "text.bubble", title: "Prompt", tint: .primary) {
+            ZStack(alignment: .topLeading) {
+                if prompt.isEmpty {
+                    Text("Ask Codex to inspect, explain, implement, or run a safe read-only check...")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 9)
+                        .allowsHitTesting(false)
+                }
+
+                TextEditor(text: $prompt)
+                    .focused($isPromptFocused)
+                    .frame(minHeight: 210)
+                    .scrollContentBackground(.hidden)
+                    .textInputAutocapitalization(.sentences)
+                    .padding(.horizontal, -4)
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture {
+                isPromptFocused = true
+            }
+        }
+    }
+
+    private var safetyCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "hand.raised.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+                .frame(width: 30, height: 30)
+                .background(.orange.opacity(0.12), in: Circle())
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Approval stays on mobile")
+                    .font(.footnote.weight(.bold))
+                Text("The Mac companion will ask before executor access. You can approve or reject from the task detail screen.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var sendBar: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(macDevices.isEmpty ? "Waiting for Mac" : "Ready to relay")
+                    .font(.footnote.weight(.bold))
+                Text(macDevices.isEmpty ? "Open the Mac companion first." : "\(trimmedPrompt.count) characters")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button(action: submit) {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(isSubmitting ? "Sending" : "Send")
+                    Image(systemName: "arrow.up.right")
+                }
+                .font(.headline.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!canSend)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background(.ultraThinMaterial)
+    }
+
     private func submit() {
         guard let targetDeviceID = selectedDeviceID ?? macDevices.first?.id else { return }
         isSubmitting = true
         Task {
             do {
                 _ = try await store.createTask(
-                    prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+                    prompt: trimmedPrompt,
                     targetDeviceID: targetDeviceID,
                     workspaceAlias: workspaceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
@@ -80,23 +250,49 @@ struct TaskComposerView: View {
     }
 }
 
+private struct ComposerCard<Content: View>: View {
+    let icon: String
+    let title: String
+    let tint: Color
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(title, systemImage: icon)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(tint)
+
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.05))
+        }
+    }
+}
+
 private struct NoMacCompanionView: View {
     var store: CodexCloudStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                    .frame(width: 38, height: 38)
+                    .background(.orange.opacity(0.12), in: Circle())
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text("No Mac Companion Online")
                         .font(.headline)
-                    Text("The iOS simulator is only the controller. Run the macOS companion target on your Mac, then sync again.")
+                    Text("Run the macOS companion target on your Mac, then sync again.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } icon: {
-                Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
-                    .font(.title2)
-                    .foregroundStyle(.orange)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -117,6 +313,7 @@ private struct NoMacCompanionView: View {
             .buttonStyle(.borderedProminent)
             .disabled(store.isSyncing)
         }
-        .padding(.vertical, 8)
+        .padding(12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
