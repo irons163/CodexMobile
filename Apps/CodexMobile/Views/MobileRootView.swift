@@ -265,22 +265,48 @@ private struct EmptyMacCompanionCard: View {
     let sync: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("No Mac online", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Mac companion not found", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.orange)
 
-            Text("Open the macOS companion once so this iCloud account can discover it through CloudKit.")
+            Text("Open the macOS companion so it can register this iCloud account, then keep it running while you send tasks.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            Button(action: sync) {
-                Label(isSyncing ? "Syncing" : "Sync again", systemImage: "arrow.clockwise")
+            VStack(alignment: .leading, spacing: 8) {
+                CompanionStepRow(icon: "macwindow", text: "Run CodexMacCompanion on your Mac")
+                CompanionStepRow(icon: "person.icloud", text: "Use the same iCloud account")
             }
-            .buttonStyle(.bordered)
+
+            Button(action: sync) {
+                HStack(spacing: 8) {
+                    if isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    Text(isSyncing ? "Checking..." : "Check again")
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
             .disabled(isSyncing)
         }
         .dashboardCard()
+    }
+}
+
+private struct CompanionStepRow: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.secondary)
     }
 }
 
