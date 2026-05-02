@@ -6,6 +6,7 @@ struct CompanionRootView: View {
     @State private var helperService = CodexHelperServiceController()
     @State private var pendingHelperAction: HelperServiceAction?
     @State private var historyImportState = HistoryImportState.idle
+    @State private var backgroundAgentConfigMessage: String?
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
     @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
     @AppStorage("Companion.workspaceRoot") private var workspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
@@ -55,14 +56,21 @@ struct CompanionRootView: View {
             .padding(28)
         }
         .task {
+            writeBackgroundAgentConfiguration()
             if agent == nil {
                 let createdAgent = CompanionAgent(store: store) {
                     executorConfiguration
                 }
                 agent = createdAgent
-                createdAgent.start()
+                if helperService.statusText != "Enabled" {
+                    createdAgent.start()
+                }
             }
         }
+        .onChange(of: executionModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
+        .onChange(of: codexPath) { _, _ in writeBackgroundAgentConfiguration() }
+        .onChange(of: workspaceRoot) { _, _ in writeBackgroundAgentConfiguration() }
+        .onChange(of: sandboxModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
         .confirmationDialog(
             pendingHelperAction?.title ?? "Helper",
             isPresented: helperConfirmationPresented,
@@ -113,13 +121,14 @@ struct CompanionRootView: View {
                             Text(sandboxMode.title).tag(sandboxMode.rawValue)
                         }
                     }
-                    helperStatus
                 }
             } else {
                 Text("Dry Run is safest for relay testing. It never launches shell commands or writes files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            helperStatus
         }
         .padding()
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -150,7 +159,7 @@ struct CompanionRootView: View {
                 .controlSize(.small)
             }
 
-            Text("Registration uses SMAppService.agent and may require approval in System Settings > General > Login Items.")
+            Text("Registration uses SMAppService.agent and may require approval in System Settings > General > Login Items. When enabled, the helper keeps polling CloudKit even if this window is idle.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -165,6 +174,31 @@ struct CompanionRootView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            if let backgroundAgentConfigMessage {
+                Text(backgroundAgentConfigMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func writeBackgroundAgentConfiguration() {
+        let configuration = CodexBackgroundAgentConfiguration(
+            schemaVersion: CodexHelperProtocol.schemaVersion,
+            deviceID: store.currentDeviceID,
+            deviceName: DeviceIdentity.displayName,
+            executionMode: executionModeRaw,
+            codexPath: codexPath,
+            workspaceRoot: workspaceRoot,
+            sandboxMode: sandboxModeRaw
+        )
+
+        do {
+            try configuration.save()
+            backgroundAgentConfigMessage = "Background agent config synced. Helper will poll CloudKit when registered."
+        } catch {
+            backgroundAgentConfigMessage = "Could not write background agent config: \(error.localizedDescription)"
         }
     }
 
@@ -190,7 +224,7 @@ struct CompanionRootView: View {
 
     private var controls: some View {
         HStack(spacing: 14) {
-            Button(agent?.isRunning == true ? "Stop Polling" : "Start Polling") {
+            Button(agent?.isRunning == true ? "Stop Foreground Polling" : "Start Foreground Polling") {
                 if agent?.isRunning == true {
                     agent?.stop()
                 } else {
@@ -353,7 +387,7 @@ private enum HelperServiceAction {
     var message: String {
         switch self {
         case .register:
-            "This adds a user-level LaunchAgent/Login Item so the Mac helper can receive approved Codex CLI requests."
+            "This adds a user-level LaunchAgent/Login Item so the Mac helper can poll CloudKit and run approved Codex requests in the background."
         case .unregister:
             "This removes the helper registration so Codex CLI tasks can no longer reach the local helper."
         }

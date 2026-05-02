@@ -51,6 +51,7 @@
 		33DF9437DCCAC5D0D92E1DEC /* CloudSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSchema.swift; sourceTree = "<group>"; };
 		49E98C579DB95204A6803934 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHistoryImporter.swift; sourceTree = "<group>"; };
+		4A9927052FA64DCA0011B233 /* CodexMacHelper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CodexMacHelper.entitlements; sourceTree = "<group>"; };
 		4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; name = CodexMobile.app; path = "Codex Mobile.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		5577916650693CCFE0059F04 /* DryRunCodexExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DryRunCodexExecutor.swift; sourceTree = "<group>"; };
 		5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexCloudStore.swift; sourceTree = "<group>"; };
@@ -132,6 +133,7 @@
 			children = (
 				20889ED8902A8B8EE636DFFD /* Info.plist */,
 				BB1F90DC5F1D92507B18735F /* main.swift */,
+				4A9927052FA64DCA0011B233 /* CodexMacHelper.entitlements */,
 			);
 			name = CodexMacHelper;
 			path = Apps/CodexMacHelper;
@@ -436,6 +438,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
+				CODE_SIGN_ENTITLEMENTS = Apps/CodexMacHelper/CodexMacHelper.entitlements;
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Apps/CodexMacHelper/Info.plist;
@@ -602,6 +605,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
+				CODE_SIGN_ENTITLEMENTS = Apps/CodexMacHelper/CodexMacHelper.entitlements;
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Apps/CodexMacHelper/Info.plist;

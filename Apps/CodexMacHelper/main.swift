@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 
 private let machServiceName = "com.phil.CodexMacHelper"
@@ -13,6 +14,43 @@ private let codexExecutionPath = [
     "/usr/sbin",
     "/sbin"
 ].joined(separator: ":")
+
+private enum BackgroundCloudSchema {
+    static let containerIdentifier = "iCloud.com.phil.CodexMobile"
+    static let zoneName = "CodexRelayZone"
+    static let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
+    static let subscriptionID = "codex-relay-zone-subscription"
+
+    enum RecordType {
+        static let device = "Device"
+        static let task = "Task"
+        static let taskEvent = "TaskEvent"
+        static let approval = "Approval"
+    }
+
+    enum Field {
+        static let name = "name"
+        static let role = "role"
+        static let lastSeenAt = "lastSeenAt"
+        static let capabilities = "capabilities"
+        static let targetDeviceID = "targetDeviceID"
+        static let workspaceAlias = "workspaceAlias"
+        static let prompt = "prompt"
+        static let status = "status"
+        static let createdAt = "createdAt"
+        static let updatedAt = "updatedAt"
+        static let taskID = "taskID"
+        static let sequence = "sequence"
+        static let kind = "kind"
+        static let message = "message"
+        static let command = "command"
+        static let riskLevel = "riskLevel"
+        static let executionMode = "executionMode"
+        static let codexPath = "codexPath"
+        static let workspaceRoot = "workspaceRoot"
+        static let sandboxMode = "sandboxMode"
+    }
+}
 
 private enum CodexMacHelperError: Error, LocalizedError {
     case invalidSchemaVersion(Int)
@@ -49,6 +87,44 @@ private enum CodexMacHelperError: Error, LocalizedError {
     }
 }
 
+private enum BackgroundAgentError: Error, LocalizedError {
+    case invalidConfiguration
+    case cloudRecordMissing(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidConfiguration:
+            "Background agent configuration is invalid. Open the Mac companion once to refresh settings."
+        case .cloudRecordMissing(let id):
+            "CloudKit record is missing: \(id)."
+        }
+    }
+}
+
+private struct BackgroundTask {
+    var id: String
+    var targetDeviceID: String
+    var workspaceAlias: String
+    var prompt: String
+    var status: String
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+private struct BackgroundApproval {
+    var id: String
+    var taskID: String
+    var command: String
+    var riskLevel: String
+    var status: String
+    var executionMode: String
+    var codexPath: String
+    var workspaceRoot: String
+    var sandboxMode: String
+    var createdAt: Date
+    var updatedAt: Date
+}
+
 private final class CodexHelperRunner {
     private let encoder: JSONEncoder
 
@@ -70,7 +146,7 @@ private final class CodexHelperRunner {
         return encodeEvents(run(request: request))
     }
 
-    private func run(request: CodexHelperExecutionRequest) -> [CodexHelperEvent] {
+    func run(request: CodexHelperExecutionRequest) -> [CodexHelperEvent] {
         var events: [CodexHelperEvent] = []
 
         do {
@@ -220,8 +296,308 @@ private final class CodexHelperRunner {
     }
 }
 
+private final class BackgroundCloudAgent {
+    private let runner: CodexHelperRunner
+    private let container = CKContainer(identifier: BackgroundCloudSchema.containerIdentifier)
+    private lazy var database = container.privateCloudDatabase
+    private var isHandlingTaskIDs: Set<String> = []
+
+    init(runner: CodexHelperRunner) {
+        self.runner = runner
+    }
+
+    func run() async {
+        while !Task.isCancelled {
+            await tick()
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private func tick() async {
+        do {
+            let configuration = try CodexBackgroundAgentConfiguration.load()
+            guard configuration.schemaVersion == CodexHelperProtocol.schemaVersion else {
+                throw BackgroundAgentError.invalidConfiguration
+            }
+
+            try await prepareCloudKit()
+            try await upsertCurrentDevice(configuration)
+            let tasks = try await fetchTasks()
+                .filter { task in
+                    task.targetDeviceID == configuration.deviceID && (task.status == "queued" || task.status == "needsApproval")
+                }
+                .sorted { $0.createdAt < $1.createdAt }
+
+            for task in tasks where !isHandlingTaskIDs.contains(task.id) {
+                isHandlingTaskIDs.insert(task.id)
+                await handle(task, configuration: configuration)
+                isHandlingTaskIDs.remove(task.id)
+            }
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        } catch {
+            NSLog("CodexMacHelper background polling failed: %@", error.localizedDescription)
+        }
+    }
+
+    private func handle(_ task: BackgroundTask, configuration: CodexBackgroundAgentConfiguration) async {
+        do {
+            if let approval = try await approval(for: task.id) {
+                try await handle(task, approval: approval, configuration: configuration)
+            } else {
+                let approval = try await createApprovalRequest(for: task, configuration: configuration)
+                try await handle(task, approval: approval, configuration: configuration)
+            }
+        } catch {
+            do {
+                _ = try await appendEvent(taskID: task.id, kind: "error", message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                try await updateTaskStatus(taskID: task.id, status: "failed")
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func handle(
+        _ task: BackgroundTask,
+        approval: BackgroundApproval,
+        configuration: CodexBackgroundAgentConfiguration
+    ) async throws {
+        switch approval.status {
+        case "pending":
+            if task.status == "queued" {
+                try await updateTaskStatus(taskID: task.id, status: "needsApproval")
+            }
+        case "approved":
+            try await run(task, approval: approval, configuration: configuration)
+        case "rejected":
+            try await appendEvent(taskID: task.id, kind: "status", message: "Approval was rejected on the mobile controller.")
+            try await updateTaskStatus(taskID: task.id, status: "cancelled")
+        default:
+            break
+        }
+    }
+
+    private func run(
+        _ task: BackgroundTask,
+        approval: BackgroundApproval,
+        configuration: CodexBackgroundAgentConfiguration
+    ) async throws {
+        try await updateTaskStatus(taskID: task.id, status: "running")
+
+        if approval.executionMode == "dryRun" {
+            try await appendEvent(taskID: task.id, kind: "log", message: "Background helper received prompt for workspace '\(task.workspaceAlias)'.")
+            try await Task.sleep(for: .seconds(1))
+            try await appendEvent(taskID: task.id, kind: "log", message: "Dry-run executor is active in the LaunchAgent. No shell commands or file writes were performed.")
+            try await updateTaskStatus(taskID: task.id, status: "done")
+            return
+        }
+
+        let workspaceRoot = approval.workspaceRoot.isEmpty ? configuration.workspaceRoot : approval.workspaceRoot
+        let codexPath = approval.codexPath.isEmpty ? configuration.codexPath : approval.codexPath
+        let sandboxMode = approval.sandboxMode.isEmpty ? configuration.sandboxMode : approval.sandboxMode
+        let request = CodexHelperExecutionRequest(
+            schemaVersion: CodexHelperProtocol.schemaVersion,
+            taskID: task.id,
+            prompt: task.prompt,
+            codexPath: codexPath,
+            workspaceRoot: workspaceRoot,
+            sandboxMode: sandboxMode,
+            allowedWorkspaceRoots: [workspaceRoot],
+            timeoutSeconds: 600
+        )
+
+        for helperEvent in runner.run(request: request) {
+            switch helperEvent.kind {
+            case .started, .output, .finished:
+                try await appendEvent(taskID: task.id, kind: "log", message: helperEvent.message)
+            case .error:
+                try await appendEvent(taskID: task.id, kind: "error", message: helperEvent.message)
+                try await updateTaskStatus(taskID: task.id, status: "failed")
+                return
+            }
+        }
+
+        try await updateTaskStatus(taskID: task.id, status: "done")
+    }
+
+    private func prepareCloudKit() async throws {
+        _ = try? await database.save(CKRecordZone(zoneID: BackgroundCloudSchema.zoneID))
+        let subscription = CKRecordZoneSubscription(
+            zoneID: BackgroundCloudSchema.zoneID,
+            subscriptionID: BackgroundCloudSchema.subscriptionID
+        )
+        let notificationInfo = CKSubscription.NotificationInfo()
+        notificationInfo.shouldSendContentAvailable = true
+        subscription.notificationInfo = notificationInfo
+        _ = try? await database.save(subscription)
+    }
+
+    private func upsertCurrentDevice(_ configuration: CodexBackgroundAgentConfiguration) async throws {
+        let recordID = CKRecord.ID(recordName: configuration.deviceID, zoneID: BackgroundCloudSchema.zoneID)
+        let record = try await existingRecord(recordID: recordID, recordType: BackgroundCloudSchema.RecordType.device)
+        record[BackgroundCloudSchema.Field.name] = configuration.deviceName as CKRecordValue
+        record[BackgroundCloudSchema.Field.role] = "macCompanion" as CKRecordValue
+        record[BackgroundCloudSchema.Field.lastSeenAt] = Date() as CKRecordValue
+        record[BackgroundCloudSchema.Field.capabilities] = ["task.poll.background", "task.execute.dry-run", "task.execute.codex-cli", "event.write"] as CKRecordValue
+        _ = try await database.save(record)
+    }
+
+    private func createApprovalRequest(
+        for task: BackgroundTask,
+        configuration: CodexBackgroundAgentConfiguration
+    ) async throws -> BackgroundApproval {
+        let approvalID = "approval-\(task.id)"
+        let recordID = CKRecord.ID(recordName: approvalID, zoneID: BackgroundCloudSchema.zoneID)
+        let now = Date()
+        let record = try await existingRecord(recordID: recordID, recordType: BackgroundCloudSchema.RecordType.approval)
+
+        if record[BackgroundCloudSchema.Field.taskID] == nil {
+            record[BackgroundCloudSchema.Field.taskID] = task.id as CKRecordValue
+            record[BackgroundCloudSchema.Field.command] = approvalCommand(for: task, configuration: configuration) as CKRecordValue
+            record[BackgroundCloudSchema.Field.riskLevel] = riskLevel(for: configuration) as CKRecordValue
+            record[BackgroundCloudSchema.Field.status] = "pending" as CKRecordValue
+            record[BackgroundCloudSchema.Field.executionMode] = configuration.executionMode as CKRecordValue
+            record[BackgroundCloudSchema.Field.codexPath] = configuration.codexPath as CKRecordValue
+            record[BackgroundCloudSchema.Field.workspaceRoot] = configuration.workspaceRoot as CKRecordValue
+            record[BackgroundCloudSchema.Field.sandboxMode] = configuration.sandboxMode as CKRecordValue
+            record[BackgroundCloudSchema.Field.createdAt] = now as CKRecordValue
+            record[BackgroundCloudSchema.Field.updatedAt] = now as CKRecordValue
+            _ = try await database.save(record)
+            try await appendEvent(
+                taskID: task.id,
+                kind: "approvalRequest",
+                message: "Background helper requested approval before executor access: \(approvalCommand(for: task, configuration: configuration))"
+            )
+        }
+
+        return try BackgroundApproval(record: record)
+    }
+
+    private func updateTaskStatus(taskID: String, status: String) async throws {
+        let recordID = CKRecord.ID(recordName: taskID, zoneID: BackgroundCloudSchema.zoneID)
+        let record = try await database.record(for: recordID)
+        record[BackgroundCloudSchema.Field.status] = status as CKRecordValue
+        record[BackgroundCloudSchema.Field.updatedAt] = Date() as CKRecordValue
+        _ = try await database.save(record)
+        try await appendEvent(taskID: taskID, kind: "status", message: "Status changed to \(statusTitle(status)).")
+    }
+
+    @discardableResult
+    private func appendEvent(taskID: String, kind: String, message: String) async throws -> CKRecord {
+        let events = try await fetchEvents()
+        let nextSequence = ((events.filter { ($0[BackgroundCloudSchema.Field.taskID] as? String) == taskID }
+            .compactMap { $0[BackgroundCloudSchema.Field.sequence] as? Int }
+            .max()) ?? 0) + 1
+        let record = CKRecord(
+            recordType: BackgroundCloudSchema.RecordType.taskEvent,
+            recordID: CKRecord.ID(recordName: UUID().uuidString, zoneID: BackgroundCloudSchema.zoneID)
+        )
+        record[BackgroundCloudSchema.Field.taskID] = taskID as CKRecordValue
+        record[BackgroundCloudSchema.Field.sequence] = nextSequence as CKRecordValue
+        record[BackgroundCloudSchema.Field.kind] = kind as CKRecordValue
+        record[BackgroundCloudSchema.Field.message] = message as CKRecordValue
+        record[BackgroundCloudSchema.Field.createdAt] = Date() as CKRecordValue
+        return try await database.save(record)
+    }
+
+    private func approval(for taskID: String) async throws -> BackgroundApproval? {
+        let recordID = CKRecord.ID(recordName: "approval-\(taskID)", zoneID: BackgroundCloudSchema.zoneID)
+        do {
+            let record = try await database.record(for: recordID)
+            return try BackgroundApproval(record: record)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return nil
+            }
+            throw error
+        }
+    }
+
+    private func fetchTasks() async throws -> [BackgroundTask] {
+        try await fetchRecords(recordType: BackgroundCloudSchema.RecordType.task).compactMap { try? BackgroundTask(record: $0) }
+    }
+
+    private func fetchEvents() async throws -> [CKRecord] {
+        try await fetchRecords(recordType: BackgroundCloudSchema.RecordType.taskEvent)
+    }
+
+    private func fetchRecords(recordType: String) async throws -> [CKRecord] {
+        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
+        var output: [CKRecord] = []
+        let firstPage = try await database.records(
+            matching: query,
+            inZoneWith: BackgroundCloudSchema.zoneID,
+            desiredKeys: nil,
+            resultsLimit: 200
+        )
+        output.append(contentsOf: firstPage.matchResults.compactMap { _, result in try? result.get() })
+
+        var cursor = firstPage.queryCursor
+        while let currentCursor = cursor {
+            let page = try await database.records(
+                continuingMatchFrom: currentCursor,
+                desiredKeys: nil,
+                resultsLimit: 200
+            )
+            output.append(contentsOf: page.matchResults.compactMap { _, result in try? result.get() })
+            cursor = page.queryCursor
+        }
+        return output
+    }
+
+    private func existingRecord(recordID: CKRecord.ID, recordType: String) async throws -> CKRecord {
+        do {
+            return try await database.record(for: recordID)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return CKRecord(recordType: recordType, recordID: recordID)
+            }
+            throw error
+        }
+    }
+
+    private func approvalCommand(for task: BackgroundTask, configuration: CodexBackgroundAgentConfiguration) -> String {
+        if configuration.executionMode == "dryRun" {
+            return "Run the background dry-run executor for workspace alias '\(task.workspaceAlias)'. No shell commands or file writes will be performed."
+        }
+        return "Run `codex exec` at \(configuration.codexPath) in \(configuration.workspaceRoot) using \(sandboxTitle(configuration.sandboxMode)) sandbox."
+    }
+
+    private func riskLevel(for configuration: CodexBackgroundAgentConfiguration) -> String {
+        if configuration.executionMode == "dryRun" {
+            return "low"
+        }
+        return configuration.sandboxMode == "read-only" ? "medium" : "high"
+    }
+
+    private func sandboxTitle(_ sandbox: String) -> String {
+        switch sandbox {
+        case "read-only": "Read Only"
+        case "workspace-write": "Workspace Write"
+        default: sandbox
+        }
+    }
+
+    private func statusTitle(_ status: String) -> String {
+        switch status {
+        case "queued": "Queued"
+        case "running": "Running"
+        case "needsApproval": "Needs Approval"
+        case "done": "Done"
+        case "failed": "Failed"
+        case "cancelled": "Cancelled"
+        default: status
+        }
+    }
+}
+
 private final class CodexMacHelperXPCService: NSObject, CodexMacHelperXPCProtocol {
-    private let runner = CodexHelperRunner()
+    private let runner: CodexHelperRunner
+
+    init(runner: CodexHelperRunner) {
+        self.runner = runner
+    }
 
     func execute(_ requestData: Data, withReply reply: @escaping (Data) -> Void) {
         reply(runner.run(requestData: requestData))
@@ -229,13 +605,69 @@ private final class CodexMacHelperXPCService: NSObject, CodexMacHelperXPCProtoco
 }
 
 private final class CodexMacHelperListenerDelegate: NSObject, NSXPCListenerDelegate {
-    private let service = CodexMacHelperXPCService()
+    private let service: CodexMacHelperXPCService
+
+    init(runner: CodexHelperRunner) {
+        self.service = CodexMacHelperXPCService(runner: runner)
+    }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
         newConnection.exportedInterface = NSXPCInterface(with: CodexMacHelperXPCProtocol.self)
         newConnection.exportedObject = service
         newConnection.resume()
         return true
+    }
+}
+
+private extension BackgroundTask {
+    init(record: CKRecord) throws {
+        self.init(
+            id: record.recordID.recordName,
+            targetDeviceID: try record.stringValue(BackgroundCloudSchema.Field.targetDeviceID),
+            workspaceAlias: try record.stringValue(BackgroundCloudSchema.Field.workspaceAlias),
+            prompt: try record.stringValue(BackgroundCloudSchema.Field.prompt),
+            status: try record.stringValue(BackgroundCloudSchema.Field.status),
+            createdAt: try record.dateValue(BackgroundCloudSchema.Field.createdAt),
+            updatedAt: try record.dateValue(BackgroundCloudSchema.Field.updatedAt)
+        )
+    }
+}
+
+private extension BackgroundApproval {
+    init(record: CKRecord) throws {
+        self.init(
+            id: record.recordID.recordName,
+            taskID: try record.stringValue(BackgroundCloudSchema.Field.taskID),
+            command: try record.stringValue(BackgroundCloudSchema.Field.command),
+            riskLevel: try record.stringValue(BackgroundCloudSchema.Field.riskLevel),
+            status: try record.stringValue(BackgroundCloudSchema.Field.status),
+            executionMode: record.optionalStringValue(BackgroundCloudSchema.Field.executionMode) ?? "dryRun",
+            codexPath: record.optionalStringValue(BackgroundCloudSchema.Field.codexPath) ?? "",
+            workspaceRoot: record.optionalStringValue(BackgroundCloudSchema.Field.workspaceRoot) ?? "",
+            sandboxMode: record.optionalStringValue(BackgroundCloudSchema.Field.sandboxMode) ?? "read-only",
+            createdAt: try record.dateValue(BackgroundCloudSchema.Field.createdAt),
+            updatedAt: try record.dateValue(BackgroundCloudSchema.Field.updatedAt)
+        )
+    }
+}
+
+private extension CKRecord {
+    func stringValue(_ key: String) throws -> String {
+        guard let value = self[key] as? String else {
+            throw BackgroundAgentError.cloudRecordMissing(key)
+        }
+        return value
+    }
+
+    func optionalStringValue(_ key: String) -> String? {
+        self[key] as? String
+    }
+
+    func dateValue(_ key: String) throws -> Date {
+        guard let value = self[key] as? Date else {
+            throw BackgroundAgentError.cloudRecordMissing(key)
+        }
+        return value
     }
 }
 
@@ -246,8 +678,12 @@ private func runOnce() {
 }
 
 private func runService() {
+    Task {
+        await BackgroundCloudAgent(runner: CodexHelperRunner()).run()
+    }
+
     let listener = NSXPCListener(machServiceName: machServiceName)
-    let delegate = CodexMacHelperListenerDelegate()
+    let delegate = CodexMacHelperListenerDelegate(runner: CodexHelperRunner())
     listener.delegate = delegate
     listener.resume()
     RunLoop.main.run()
