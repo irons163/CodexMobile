@@ -2,15 +2,37 @@ import SwiftUI
 
 struct MobileRootView: View {
     var store: CodexCloudStore
-    @State private var selectedTaskID: CodexTask.ID?
+    @State private var selectedSidebarItem: SidebarItem?
     @State private var isShowingComposer = false
+    @State private var composerWorkspaceAlias = "default"
+    @State private var composerPrompt = ""
 
     private var macCompanions: [CodexDevice] {
         store.devices.filter { $0.role == .macCompanion }
     }
 
     private var selectedTask: CodexTask? {
-        store.tasks.first { $0.id == selectedTaskID } ?? store.tasks.first
+        if case .task(let id) = selectedSidebarItem {
+            return store.tasks.first { $0.id == id }
+        }
+
+        if selectedSidebarItem == nil {
+            return store.tasks.first
+        }
+
+        return nil
+    }
+
+    private var selectedHistorySession: CodexHistorySession? {
+        if case .history(let id) = selectedSidebarItem {
+            return store.historySessions.first { $0.id == id }
+        }
+
+        if selectedSidebarItem == nil, store.tasks.isEmpty {
+            return store.historySessions.first
+        }
+
+        return nil
     }
 
     var body: some View {
@@ -20,8 +42,12 @@ struct MobileRootView: View {
             detailPane
         }
         .sheet(isPresented: $isShowingComposer) {
-            TaskComposerView(store: store)
-                .presentationDetents([.large])
+            TaskComposerView(
+                store: store,
+                initialWorkspaceAlias: composerWorkspaceAlias,
+                initialPrompt: composerPrompt
+            )
+            .presentationDetents([.large])
         }
         .task {
             while !Task.isCancelled {
@@ -37,7 +63,7 @@ struct MobileRootView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $selectedTaskID) {
+        List(selection: $selectedSidebarItem) {
             Section {
                 DashboardHeroCard(
                     taskCount: store.tasks.count,
@@ -61,13 +87,13 @@ struct MobileRootView: View {
             Section {
                 if store.tasks.isEmpty {
                     EmptyTasksCard {
-                        isShowingComposer = true
+                        showComposer()
                     }
                     .listCardRow()
                 } else {
                     ForEach(store.tasks) { task in
                         TaskRow(task: task)
-                            .tag(task.id)
+                            .tag(SidebarItem.task(task.id))
                             .listCardRow()
                     }
                 }
@@ -82,6 +108,7 @@ struct MobileRootView: View {
                 } else {
                     ForEach(store.historySessions) { session in
                         HistorySessionRow(session: session)
+                            .tag(SidebarItem.history(session.id))
                             .listCardRow()
                     }
                 }
@@ -127,7 +154,7 @@ struct MobileRootView: View {
 
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    isShowingComposer = true
+                    showComposer()
                 } label: {
                     Label("New Task", systemImage: "plus")
                 }
@@ -137,7 +164,11 @@ struct MobileRootView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if let selectedTask {
+        if let selectedHistorySession {
+            HistorySessionDetailView(session: selectedHistorySession) { session in
+                showComposer(workspaceAlias: session.workspaceDisplayName)
+            }
+        } else if let selectedTask {
             TaskDetailView(
                 task: selectedTask,
                 events: store.events(for: selectedTask.id),
@@ -147,10 +178,21 @@ struct MobileRootView: View {
             }
         } else {
             EmptyDetailView {
-                isShowingComposer = true
+                showComposer()
             }
         }
     }
+
+    private func showComposer(workspaceAlias: String = "default", prompt: String = "") {
+        composerWorkspaceAlias = workspaceAlias.isEmpty ? "default" : workspaceAlias
+        composerPrompt = prompt
+        isShowingComposer = true
+    }
+}
+
+private enum SidebarItem: Hashable {
+    case task(CodexTask.ID)
+    case history(CodexHistorySession.ID)
 }
 
 private struct DashboardHeroCard: View {
@@ -327,6 +369,173 @@ private struct HistorySessionRow: View {
             .foregroundStyle(.secondary)
         }
         .dashboardCard()
+    }
+}
+
+private struct HistorySessionDetailView: View {
+    let session: CodexHistorySession
+    let newTask: (CodexHistorySession) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                header
+                metadataCard
+                privacyCard
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 760, alignment: .leading)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("Imported")
+                    .font(.caption2.weight(.bold))
+                    .textCase(.uppercase)
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.blue.opacity(0.12), in: Capsule())
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                    Text(session.updatedAt, style: .relative)
+                }
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(session.title)
+                    .font(.system(size: 32, weight: .black, design: .rounded))
+                    .lineLimit(3)
+
+                HStack(spacing: 8) {
+                    HistoryMetaPill(icon: "folder", text: session.workspaceDisplayName)
+                    HistoryMetaPill(icon: "cpu", text: session.model)
+                }
+
+                Button {
+                    newTask(session)
+                } label: {
+                    Label("New task with this workspace label", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color.cyan.opacity(0.12),
+                        Color.blue.opacity(0.08),
+                        Color(.secondarySystemGroupedBackground)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+            )
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.blue.opacity(0.24))
+                    .padding(18)
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private var metadataCard: some View {
+        HistoryInfoCard(icon: "list.bullet.rectangle", title: "Session Metadata", tint: .blue) {
+            VStack(alignment: .leading, spacing: 12) {
+                HistoryDetailRow(label: "Workspace path", value: session.workspaceRoot.isEmpty ? "Unknown" : session.workspaceRoot)
+                HistoryDetailRow(label: "Session ID", value: session.codexSessionID)
+                HistoryDetailRow(label: "Source Mac", value: session.sourceDeviceID)
+                HistoryDetailRow(label: "Created", value: session.createdAt.formatted(date: .abbreviated, time: .shortened))
+                HistoryDetailRow(label: "Last updated", value: session.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                HistoryDetailRow(label: "Synced", value: session.syncedAt.formatted(date: .abbreviated, time: .shortened))
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private var privacyCard: some View {
+        HistoryInfoCard(icon: "lock.icloud", title: "Privacy Boundary", tint: .green) {
+            Text("This record contains metadata only. The full Codex conversation, prompts, and command output remain in ~/.codex on the Mac unless you add a separate explicit export flow.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct HistoryInfoCard<Content: View>: View {
+    var icon: String
+    var title: String
+    var tint: Color
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(title, systemImage: icon)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(tint)
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.05))
+        }
+    }
+}
+
+private struct HistoryDetailRow: View {
+    var label: String
+    var value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2.weight(.bold))
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct HistoryMetaPill: View {
+    var icon: String
+    var text: String
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(.white.opacity(0.72), in: Capsule())
     }
 }
 

@@ -3,11 +3,17 @@ import SwiftUI
 struct TaskComposerView: View {
     var store: CodexCloudStore
     @Environment(\.dismiss) private var dismiss
-    @State private var prompt = ""
-    @State private var workspaceAlias = "default"
+    @State private var prompt: String
+    @State private var workspaceAlias: String
     @State private var selectedDeviceID: String?
     @State private var isSubmitting = false
     @FocusState private var isPromptFocused: Bool
+
+    init(store: CodexCloudStore, initialWorkspaceAlias: String = "default", initialPrompt: String = "") {
+        self.store = store
+        _workspaceAlias = State(initialValue: initialWorkspaceAlias.isEmpty ? "default" : initialWorkspaceAlias)
+        _prompt = State(initialValue: initialPrompt)
+    }
 
     private var macDevices: [CodexDevice] {
         store.devices.filter { $0.role == .macCompanion }
