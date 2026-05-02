@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MobileRootView: View {
     var store: CodexCloudStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedSidebarItem: SidebarItem?
     @State private var isShowingComposer = false
     @State private var composerWorkspaceAlias = "default"
@@ -50,10 +51,11 @@ struct MobileRootView: View {
             .presentationDetents([.large])
         }
         .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                await store.syncNow(includeHistory: false)
-            }
+            await runRefreshLoop()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await store.syncNow(includeHistory: true) }
         }
         .overlay(alignment: .bottom) {
             if let message = store.lastErrorMessage {
@@ -180,6 +182,17 @@ struct MobileRootView: View {
             EmptyDetailView {
                 showComposer()
             }
+        }
+    }
+
+    private func runRefreshLoop() async {
+        await store.syncNow(includeHistory: true)
+
+        var tick = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(3))
+            tick += 1
+            await store.syncNow(includeHistory: tick % 10 == 0)
         }
     }
 
