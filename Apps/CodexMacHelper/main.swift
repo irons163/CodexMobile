@@ -523,26 +523,30 @@ private final class BackgroundCloudAgent {
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {
-        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
         var output: [CKRecord] = []
-        let firstPage = try await database.records(
-            matching: query,
-            inZoneWith: BackgroundCloudSchema.zoneID,
-            desiredKeys: nil,
-            resultsLimit: 200
-        )
-        output.append(contentsOf: firstPage.matchResults.compactMap { _, result in try? result.get() })
+        var changeToken: CKServerChangeToken?
+        var moreComing = true
 
-        var cursor = firstPage.queryCursor
-        while let currentCursor = cursor {
-            let page = try await database.records(
-                continuingMatchFrom: currentCursor,
+        while moreComing {
+            let page = try await database.recordZoneChanges(
+                inZoneWith: BackgroundCloudSchema.zoneID,
+                since: changeToken,
                 desiredKeys: nil,
                 resultsLimit: 200
             )
-            output.append(contentsOf: page.matchResults.compactMap { _, result in try? result.get() })
-            cursor = page.queryCursor
+
+            output.append(contentsOf: page.modificationResultsByID.compactMap { result in
+                guard let modification = try? result.value.get(),
+                      modification.record.recordType == recordType else {
+                    return nil
+                }
+                return modification.record
+            })
+
+            changeToken = page.changeToken
+            moreComing = page.moreComing
         }
+
         return output
     }
 

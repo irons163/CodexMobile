@@ -56,6 +56,8 @@ final class CodexCloudStore {
 
     @ObservationIgnored private let container: CKContainer
     @ObservationIgnored private let database: CKDatabase
+    @ObservationIgnored private var syncDisplayTask: Task<Void, Never>?
+    @ObservationIgnored private var syncDisplayGeneration = UUID()
 
     init(role: DeviceRole) {
         self.role = role
@@ -85,7 +87,7 @@ final class CodexCloudStore {
 
             try await prepareCloudKit()
             try await upsertCurrentDevice()
-            try await refreshAll()
+            try await refreshAll(includeHistory: false)
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit failed during simulator bootstrap: \(error.localizedDescription)") {
                 return
@@ -100,8 +102,8 @@ final class CodexCloudStore {
             return
         }
 
-        isSyncing = true
-        defer { isSyncing = false }
+        beginSyncDisplay(timeout: includeHistory ? .seconds(15) : .seconds(8))
+        defer { endSyncDisplay() }
 
         async let fetchedDevices = fetchDevices()
         async let fetchedTasks = fetchTasks()
@@ -116,6 +118,24 @@ final class CodexCloudStore {
         historySessions = try await fetchedHistory.sorted { $0.updatedAt > $1.updatedAt }
         lastErrorMessage = nil
         statusMessage = nil
+    }
+
+    private func beginSyncDisplay(timeout: Duration) {
+        syncDisplayTask?.cancel()
+        let generation = UUID()
+        syncDisplayGeneration = generation
+        isSyncing = true
+        syncDisplayTask = Task { @MainActor [generation] in
+            try? await Task.sleep(for: timeout)
+            guard syncDisplayGeneration == generation else { return }
+            isSyncing = false
+        }
+    }
+
+    private func endSyncDisplay() {
+        syncDisplayTask?.cancel()
+        syncDisplayTask = nil
+        isSyncing = false
     }
 
     func syncNow(includeHistory: Bool = true) async {
@@ -627,26 +647,28 @@ final class CodexCloudStore {
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {
-        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
         var output: [CKRecord] = []
+        var changeToken: CKServerChangeToken?
+        var moreComing = true
 
-        let firstPage = try await database.records(
-            matching: query,
-            inZoneWith: CloudSchema.zoneID,
-            desiredKeys: nil,
-            resultsLimit: 200
-        )
-        output.append(contentsOf: firstPage.matchResults.compactMap { _, result in try? result.get() })
-
-        var cursor = firstPage.queryCursor
-        while let currentCursor = cursor {
-            let page = try await database.records(
-                continuingMatchFrom: currentCursor,
+        while moreComing {
+            let page = try await database.recordZoneChanges(
+                inZoneWith: CloudSchema.zoneID,
+                since: changeToken,
                 desiredKeys: nil,
                 resultsLimit: 200
             )
-            output.append(contentsOf: page.matchResults.compactMap { _, result in try? result.get() })
-            cursor = page.queryCursor
+
+            output.append(contentsOf: page.modificationResultsByID.compactMap { result in
+                guard let modification = try? result.value.get(),
+                      modification.record.recordType == recordType else {
+                    return nil
+                }
+                return modification.record
+            })
+
+            changeToken = page.changeToken
+            moreComing = page.moreComing
         }
 
         return output

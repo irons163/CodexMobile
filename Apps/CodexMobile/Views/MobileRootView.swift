@@ -5,6 +5,7 @@ struct MobileRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedSidebarItem: SidebarItem?
     @State private var isShowingComposer = false
+    @State private var isCheckingMacCompanions = false
     @State private var composerWorkspaceAlias = "default"
     @State private var composerPrompt = ""
 
@@ -55,7 +56,7 @@ struct MobileRootView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
-            Task { await store.syncNow(includeHistory: true) }
+            Task { await store.syncNow(includeHistory: false) }
         }
         .overlay(alignment: .bottom) {
             if let message = store.lastErrorMessage {
@@ -120,8 +121,8 @@ struct MobileRootView: View {
 
             Section {
                 if macCompanions.isEmpty {
-                    EmptyMacCompanionCard(isSyncing: store.isSyncing) {
-                        Task { await store.syncNow() }
+                    EmptyMacCompanionCard(isSyncing: isCheckingMacCompanions) {
+                        checkMacCompanions()
                     }
                     .listCardRow()
                 } else {
@@ -145,7 +146,7 @@ struct MobileRootView: View {
                         if store.backendMode == .simulatorDemo {
                             await store.retryCloudKit()
                         } else {
-                            await store.syncNow()
+                            await store.syncNow(includeHistory: false)
                         }
                     }
                 } label: {
@@ -186,13 +187,28 @@ struct MobileRootView: View {
     }
 
     private func runRefreshLoop() async {
-        await store.syncNow(includeHistory: true)
+        await store.bootstrap()
 
         var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(3))
             tick += 1
             await store.syncNow(includeHistory: tick % 10 == 0)
+        }
+    }
+
+    private func checkMacCompanions() {
+        guard !isCheckingMacCompanions else { return }
+        isCheckingMacCompanions = true
+
+        Task {
+            await store.syncNow(includeHistory: false)
+            isCheckingMacCompanions = false
+        }
+
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            isCheckingMacCompanions = false
         }
     }
 

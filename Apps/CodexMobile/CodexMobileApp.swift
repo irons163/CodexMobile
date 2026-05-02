@@ -20,8 +20,5 @@ struct CodexMobileApp: App {
 
     private var mobileRoot: some View {
         MobileRootView(store: store)
-            .task {
-                await store.bootstrap()
-            }
     }
 }
