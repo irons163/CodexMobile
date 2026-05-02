@@ -238,11 +238,23 @@ struct CompanionRootView: View {
                 Text("Imported sessions appear in the iOS app after a manual sync.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            case .importing:
+            case .scanning:
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Scanning ~/.codex and syncing metadata...")
+                    Text("Scanning ~/.codex metadata...")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            case .syncing(let completed, let total):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Syncing \(completed) / \(total) sessions to CloudKit...")
+                    }
+                    ProgressView(value: total == 0 ? 0 : Double(completed), total: Double(max(total, 1)))
+                        .frame(maxWidth: 260)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -261,11 +273,17 @@ struct CompanionRootView: View {
     }
 
     private func importCodexHistory() {
-        historyImportState = .importing
+        historyImportState = .scanning
+        let sourceDeviceID = store.currentDeviceID
         Task {
             do {
-                let sessions = try CodexHistoryImporter().loadSessions(sourceDeviceID: store.currentDeviceID)
-                try await store.upsertHistorySessions(sessions)
+                let sessions = try await Task.detached(priority: .userInitiated) {
+                    try CodexHistoryImporter().loadSessions(sourceDeviceID: sourceDeviceID)
+                }.value
+                historyImportState = .syncing(completed: 0, total: sessions.count)
+                try await store.upsertHistorySessions(sessions) { completed, total in
+                    historyImportState = .syncing(completed: completed, total: total)
+                }
                 historyImportState = .success(sessions.count)
             } catch {
                 historyImportState = .failure(error.localizedDescription)
@@ -295,15 +313,18 @@ struct CompanionRootView: View {
 
 private enum HistoryImportState: Equatable {
     case idle
-    case importing
+    case scanning
+    case syncing(completed: Int, total: Int)
     case success(Int)
     case failure(String)
 
     var isImporting: Bool {
-        if case .importing = self {
-            return true
+        switch self {
+        case .scanning, .syncing:
+            true
+        case .idle, .success, .failure:
+            false
         }
-        return false
     }
 }
 

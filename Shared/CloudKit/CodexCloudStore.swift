@@ -191,20 +191,44 @@ final class CodexCloudStore {
         return task
     }
 
-    func upsertHistorySessions(_ sessions: [CodexHistorySession]) async throws {
-        if backendMode == .simulatorDemo {
-            historySessions = sessions.sorted { $0.updatedAt > $1.updatedAt }
+    func upsertHistorySessions(
+        _ sessions: [CodexHistorySession],
+        batchSize: Int = 100,
+        progress: ((Int, Int) -> Void)? = nil
+    ) async throws {
+        guard !sessions.isEmpty else {
+            progress?(0, 0)
             return
         }
 
-        for session in sessions {
-            let record = session.makeRecord()
-            _ = try await saveRecordHandlingServerChange(record) { serverRecord in
-                session.write(to: serverRecord)
-            }
+        if backendMode == .simulatorDemo {
+            mergeHistorySessions(sessions)
+            progress?(sessions.count, sessions.count)
+            return
         }
 
-        historySessions = try await fetchHistorySessions().sorted { $0.updatedAt > $1.updatedAt }
+        let safeBatchSize = max(1, batchSize)
+        var savedCount = 0
+        for startIndex in stride(from: sessions.startIndex, to: sessions.endIndex, by: safeBatchSize) {
+            let endIndex = min(startIndex + safeBatchSize, sessions.endIndex)
+            let batch = Array(sessions[startIndex..<endIndex])
+            let records = batch.map { $0.makeRecord() }
+            let result = try await database.modifyRecords(
+                saving: records,
+                deleting: [],
+                savePolicy: .changedKeys,
+                atomically: false
+            )
+
+            for saveResult in result.saveResults.values {
+                _ = try saveResult.get()
+            }
+
+            savedCount += batch.count
+            progress?(savedCount, sessions.count)
+        }
+
+        mergeHistorySessions(sessions)
         lastErrorMessage = nil
     }
 
@@ -390,6 +414,14 @@ final class CodexCloudStore {
             approvals.append(approval)
         }
         approvals.sort { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func mergeHistorySessions(_ sessions: [CodexHistorySession]) {
+        var sessionsByID = Dictionary(uniqueKeysWithValues: historySessions.map { ($0.id, $0) })
+        for session in sessions {
+            sessionsByID[session.id] = session
+        }
+        historySessions = sessionsByID.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func approvalRecordID(for taskID: String) -> String {

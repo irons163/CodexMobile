@@ -3,6 +3,7 @@ import Foundation
 struct CodexHistoryImporter {
     private let codexDirectory: URL
     private let fileManager: FileManager
+    private let metadataReadLimit = 256 * 1024
 
     init(
         codexDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true),
@@ -58,9 +59,13 @@ struct CodexHistoryImporter {
             return []
         }
 
-        return enumerator.compactMap { entry in
+        let urls = enumerator.compactMap { entry -> URL? in
             guard let url = entry as? URL, url.pathExtension == "jsonl" else { return nil }
             return url
+        }
+
+        return urls.sorted {
+            (modificationDate(for: $0) ?? .distantPast) > (modificationDate(for: $1) ?? .distantPast)
         }
     }
 
@@ -84,7 +89,7 @@ struct CodexHistoryImporter {
 
     private func parseSessionMetadata(from fileURL: URL) -> ParsedSessionMetadata? {
         let fileUpdatedAt = modificationDate(for: fileURL) ?? Date.distantPast
-        guard let contents = try? String(contentsOf: fileURL, encoding: .utf8) else { return nil }
+        guard let contents = leadingText(from: fileURL) else { return nil }
 
         var codexSessionID: String?
         var workspaceRoot = ""
@@ -119,7 +124,7 @@ struct CodexHistoryImporter {
             }
         }
 
-        let fallbackID = fileURL.deletingPathExtension().lastPathComponent
+        let fallbackID = fallbackSessionID(from: fileURL)
         guard let sessionID = codexSessionID ?? fallbackID.nilIfEmpty else { return nil }
 
         return ParsedSessionMetadata(
@@ -129,6 +134,24 @@ struct CodexHistoryImporter {
             createdAt: createdAt ?? fileUpdatedAt,
             updatedAt: latestSeenAt
         )
+    }
+
+    private func leadingText(from fileURL: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+
+        guard let data = try? handle.read(upToCount: metadataReadLimit), !data.isEmpty else { return nil }
+        if let string = String(data: data, encoding: .utf8) {
+            return string
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func fallbackSessionID(from fileURL: URL) -> String {
+        fileURL
+            .deletingPathExtension()
+            .lastPathComponent
+            .replacingOccurrences(of: "rollout-", with: "")
     }
 
     private func normalizedTitle(_ title: String?, workspaceRoot: String, codexSessionID: String) -> String {
