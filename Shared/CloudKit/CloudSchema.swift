@@ -13,6 +13,7 @@ enum CloudSchema {
         static let taskEvent = "TaskEvent"
         static let approval = "Approval"
         static let historySession = "HistorySession"
+        static let historyTranscriptChunk = "HistoryTranscriptChunk"
     }
 
     enum Field {
@@ -41,5 +42,9 @@ enum CloudSchema {
         static let workspaceRoot = "workspaceRoot"
         static let sandboxMode = "sandboxMode"
         static let syncedAt = "syncedAt"
+        static let sessionID = "sessionID"
+        static let chunkIndex = "chunkIndex"
+        static let itemCount = "itemCount"
+        static let text = "text"
     }
 }

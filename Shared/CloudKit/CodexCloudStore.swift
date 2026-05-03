@@ -46,6 +46,7 @@ final class CodexCloudStore {
     private(set) var events: [CodexTaskEvent] = []
     private(set) var approvals: [CodexApproval] = []
     private(set) var historySessions: [CodexHistorySession] = []
+    private(set) var historyTranscriptChunks: [CodexHistoryTranscriptChunk] = []
     private(set) var isSyncing = false
     private(set) var lastErrorMessage: String?
     private(set) var backendMode: CodexCloudBackendMode = .cloudKit
@@ -161,6 +162,7 @@ final class CodexCloudStore {
         events = []
         approvals = []
         historySessions = []
+        historyTranscriptChunks = []
 
         await bootstrap()
     }
@@ -249,6 +251,87 @@ final class CodexCloudStore {
         }
 
         mergeHistorySessions(sessions)
+        lastErrorMessage = nil
+    }
+
+
+    func transcriptItems(for sessionID: String) -> [CodexHistoryTranscriptItem] {
+        let decoder = JSONDecoder()
+        return historyTranscriptChunks
+            .filter { $0.sessionID == sessionID }
+            .sorted { $0.chunkIndex < $1.chunkIndex }
+            .flatMap { chunk -> [CodexHistoryTranscriptItem] in
+                guard let data = chunk.text.data(using: .utf8),
+                      let items = try? decoder.decode([CodexHistoryTranscriptItem].self, from: data) else {
+                    return []
+                }
+                return items
+            }
+            .sorted { $0.sequence < $1.sequence }
+    }
+
+    @discardableResult
+    func syncHistoryTranscript(for sessionID: String) async -> Bool {
+        guard backendMode == .cloudKit else { return true }
+
+        do {
+            let chunks = try await fetchHistoryTranscriptChunks(for: sessionID)
+            mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+            lastErrorMessage = nil
+            return true
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func replaceHistoryTranscriptChunks(
+        sessionID: String,
+        chunks: [CodexHistoryTranscriptChunk],
+        batchSize: Int = 50
+    ) async throws {
+        if backendMode == .simulatorDemo {
+            mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+            return
+        }
+
+        let existingChunks = try await fetchHistoryTranscriptChunks(for: sessionID)
+        let freshIDs = Set(chunks.map { $0.id })
+        let staleIDs = existingChunks
+            .filter { !freshIDs.contains($0.id) }
+            .map { CKRecord.ID(recordName: $0.id, zoneID: CloudSchema.zoneID) }
+        let safeBatchSize = max(1, batchSize)
+
+        for startIndex in stride(from: chunks.startIndex, to: chunks.endIndex, by: safeBatchSize) {
+            let endIndex = min(startIndex + safeBatchSize, chunks.endIndex)
+            let batch = Array(chunks[startIndex..<endIndex])
+            let result = try await database.modifyRecords(
+                saving: batch.map { $0.makeRecord() },
+                deleting: [],
+                savePolicy: .changedKeys,
+                atomically: false
+            )
+
+            for saveResult in result.saveResults.values {
+                _ = try saveResult.get()
+            }
+        }
+
+        for startIndex in stride(from: staleIDs.startIndex, to: staleIDs.endIndex, by: safeBatchSize) {
+            let endIndex = min(startIndex + safeBatchSize, staleIDs.endIndex)
+            let result = try await database.modifyRecords(
+                saving: [],
+                deleting: Array(staleIDs[startIndex..<endIndex]),
+                savePolicy: .changedKeys,
+                atomically: false
+            )
+
+            for deleteResult in result.deleteResults.values {
+                try deleteResult.get()
+            }
+        }
+
+        mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
         lastErrorMessage = nil
     }
 
@@ -442,6 +525,24 @@ final class CodexCloudStore {
             sessionsByID[session.id] = session
         }
         historySessions = sessionsByID.values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+
+    private func mergeHistoryTranscriptChunks(_ chunks: [CodexHistoryTranscriptChunk], replacing sessionID: String? = nil) {
+        let retainedChunks = historyTranscriptChunks.filter { chunk in
+            guard let sessionID else { return true }
+            return chunk.sessionID != sessionID
+        }
+        var chunksByID = Dictionary(uniqueKeysWithValues: retainedChunks.map { ($0.id, $0) })
+        for chunk in chunks {
+            chunksByID[chunk.id] = chunk
+        }
+        historyTranscriptChunks = chunksByID.values.sorted { first, second in
+            if first.sessionID == second.sessionID {
+                return first.chunkIndex < second.chunkIndex
+            }
+            return first.syncedAt > second.syncedAt
+        }
     }
 
     private func approvalRecordID(for taskID: String) -> String {
@@ -644,6 +745,18 @@ final class CodexCloudStore {
 
     private func fetchHistorySessions() async throws -> [CodexHistorySession] {
         try await fetchRecords(recordType: CloudSchema.RecordType.historySession).compactMap { try? CodexHistorySession(record: $0) }
+    }
+
+
+    private func fetchHistoryTranscriptChunks(for sessionID: String) async throws -> [CodexHistoryTranscriptChunk] {
+        try await fetchHistoryTranscriptChunks()
+            .filter { $0.sessionID == sessionID }
+            .sorted { $0.chunkIndex < $1.chunkIndex }
+    }
+
+    private func fetchHistoryTranscriptChunks() async throws -> [CodexHistoryTranscriptChunk] {
+        try await fetchRecords(recordType: CloudSchema.RecordType.historyTranscriptChunk)
+            .compactMap { try? CodexHistoryTranscriptChunk(record: $0) }
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {

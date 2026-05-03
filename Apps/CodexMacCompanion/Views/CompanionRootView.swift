@@ -6,6 +6,8 @@ struct CompanionRootView: View {
     @State private var helperService = CodexHelperServiceController()
     @State private var pendingHelperAction: HelperServiceAction?
     @State private var historyImportState = HistoryImportState.idle
+    @State private var transcriptImportState = TranscriptImportState.idle
+    @State private var selectedTranscriptSessionID: CodexHistorySession.ID?
     @State private var backgroundAgentConfigMessage: String?
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
     @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
@@ -19,6 +21,21 @@ struct CompanionRootView: View {
             workspaceRoot: workspaceRoot,
             sandboxMode: CodexCLISandboxMode(rawValue: sandboxModeRaw) ?? .readOnly
         )
+    }
+
+
+    private var selectedTranscriptSession: CodexHistorySession? {
+        if let selectedTranscriptSessionID,
+           let session = store.historySessions.first(where: { $0.id == selectedTranscriptSessionID }) {
+            return session
+        }
+        return store.historySessions.first
+    }
+
+    private var transcriptSessionSelection: Binding<CodexHistorySession.ID?> {
+        Binding {
+            selectedTranscriptSession?.id
+        } set: { selectedTranscriptSessionID = $0 }
     }
 
     var body: some View {
@@ -251,7 +268,7 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Mac Codex History", systemImage: "clock.arrow.circlepath")
                         .font(.headline)
-                    Text("Imports local Codex session metadata into your private CloudKit zone: title, workspace, model, and timestamps. Full transcript text stays on this Mac.")
+                    Text("Imports local Codex session metadata into your private CloudKit zone: title, workspace, model, and timestamps. Use Import Full Transcript below only when you want readable conversation text copied to private CloudKit.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -301,6 +318,11 @@ struct CompanionRootView: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+
+            Divider()
+                .padding(.vertical, 2)
+
+            transcriptImportControls
         }
         .padding()
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -318,9 +340,105 @@ struct CompanionRootView: View {
                 try await store.upsertHistorySessions(sessions) { completed, total in
                     historyImportState = .syncing(completed: completed, total: total)
                 }
+                if selectedTranscriptSessionID == nil {
+                    selectedTranscriptSessionID = sessions.first?.id ?? store.historySessions.first?.id
+                }
                 historyImportState = .success(sessions.count)
             } catch {
                 historyImportState = .failure(error.localizedDescription)
+            }
+        }
+    }
+
+
+    private var transcriptImportControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Full Transcript", systemImage: "text.bubble")
+                .font(.subheadline.weight(.semibold))
+
+            Text("Metadata sync is the default privacy boundary. Pick one session when you explicitly want the readable user/Codex/tool transcript available on iPhone and iPad.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if store.historySessions.isEmpty {
+                Text("Import metadata first so the companion can map a local ~/.codex session file to a CloudKit history record.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 10) {
+                    Picker("Session", selection: transcriptSessionSelection) {
+                        ForEach(Array(store.historySessions.prefix(80))) { session in
+                            Text("\(session.title) - \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .tag(Optional(session.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 460)
+
+                    Button {
+                        importFullTranscript()
+                    } label: {
+                        Label("Import Full Transcript", systemImage: "doc.text.magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(transcriptImportState.isImporting || selectedTranscriptSession == nil)
+                }
+            }
+
+            switch transcriptImportState {
+            case .idle:
+                Text("Full transcript import is manual and per-session.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .reading(let title):
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Reading transcript for \(title)...")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            case .syncing(let chunks):
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Syncing \(chunks) transcript chunks to CloudKit...")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            case .success(let items, let chunks):
+                Label("Synced \(items) transcript items in \(chunks) chunks.", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+            case .failure(let message):
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func importFullTranscript() {
+        guard let session = selectedTranscriptSession else {
+            transcriptImportState = .failure("Import metadata first, then choose a session.")
+            return
+        }
+
+        selectedTranscriptSessionID = session.id
+        transcriptImportState = .reading(session.title)
+        let sourceDeviceID = store.currentDeviceID
+
+        Task {
+            do {
+                let chunks = try await Task.detached(priority: .userInitiated) {
+                    try CodexHistoryImporter().loadTranscriptChunks(for: session, sourceDeviceID: sourceDeviceID)
+                }.value
+                let itemCount = chunks.reduce(0) { $0 + $1.itemCount }
+                transcriptImportState = .syncing(chunks: chunks.count)
+                try await store.replaceHistoryTranscriptChunks(sessionID: session.id, chunks: chunks)
+                transcriptImportState = .success(items: itemCount, chunks: chunks.count)
+            } catch {
+                transcriptImportState = .failure(error.localizedDescription)
             }
         }
     }
@@ -355,6 +473,24 @@ private enum HistoryImportState: Equatable {
     var isImporting: Bool {
         switch self {
         case .scanning, .syncing:
+            true
+        case .idle, .success, .failure:
+            false
+        }
+    }
+}
+
+
+private enum TranscriptImportState: Equatable {
+    case idle
+    case reading(String)
+    case syncing(chunks: Int)
+    case success(items: Int, chunks: Int)
+    case failure(String)
+
+    var isImporting: Bool {
+        switch self {
+        case .reading, .syncing:
             true
         case .idle, .success, .failure:
             false

@@ -139,6 +139,34 @@ extension CodexHistorySession {
     }
 }
 
+extension CodexHistoryTranscriptChunk {
+    init(record: CKRecord) throws {
+        self.init(
+            id: record.recordID.recordName,
+            sessionID: try record.stringValue(CloudSchema.Field.sessionID),
+            sourceDeviceID: try record.stringValue(CloudSchema.Field.sourceDeviceID),
+            chunkIndex: try record.intValue(CloudSchema.Field.chunkIndex),
+            itemCount: try record.intValue(CloudSchema.Field.itemCount),
+            text: try record.stringValue(CloudSchema.Field.text),
+            createdAt: try record.dateValue(CloudSchema.Field.createdAt),
+            syncedAt: try record.dateValue(CloudSchema.Field.syncedAt)
+        )
+    }
+
+    func makeRecord() -> CKRecord {
+        let recordID = CKRecord.ID(recordName: id, zoneID: CloudSchema.zoneID)
+        let record = CKRecord(recordType: CloudSchema.RecordType.historyTranscriptChunk, recordID: recordID)
+        record[CloudSchema.Field.sessionID] = sessionID as CKRecordValue
+        record[CloudSchema.Field.sourceDeviceID] = sourceDeviceID as CKRecordValue
+        record[CloudSchema.Field.chunkIndex] = chunkIndex as CKRecordValue
+        record[CloudSchema.Field.itemCount] = itemCount as CKRecordValue
+        record[CloudSchema.Field.text] = text as CKRecordValue
+        record[CloudSchema.Field.createdAt] = createdAt as CKRecordValue
+        record[CloudSchema.Field.syncedAt] = syncedAt as CKRecordValue
+        return record
+    }
+}
+
 extension CodexTaskEvent {
     init(record: CKRecord) throws {
         let kindRaw = try record.stringValue(CloudSchema.Field.kind)

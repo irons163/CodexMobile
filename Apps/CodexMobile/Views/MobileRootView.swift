@@ -168,7 +168,7 @@ struct MobileRootView: View {
     @ViewBuilder
     private var detailPane: some View {
         if let selectedHistorySession {
-            HistorySessionDetailView(session: selectedHistorySession) { session in
+            HistorySessionDetailView(session: selectedHistorySession, store: store) { session in
                 showComposer(workspaceAlias: session.workspaceDisplayName)
             }
         } else if let selectedTask {
@@ -403,13 +403,17 @@ private struct HistorySessionRow: View {
 
 private struct HistorySessionDetailView: View {
     let session: CodexHistorySession
+    let store: CodexCloudStore
     let newTask: (CodexHistorySession) -> Void
+    @State private var isLoadingTranscript = false
+    @State private var transcriptErrorMessage: String?
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 header
                 metadataCard
+                transcriptCard
                 privacyCard
             }
             .padding(.horizontal, 18)
@@ -421,6 +425,13 @@ private struct HistorySessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .task(id: session.id) {
+            await loadTranscript()
+        }
+    }
+
+    private var transcriptItems: [CodexHistoryTranscriptItem] {
+        store.transcriptItems(for: session.id)
     }
 
     private var header: some View {
@@ -500,11 +511,133 @@ private struct HistorySessionDetailView: View {
         }
     }
 
+    private var transcriptCard: some View {
+        HistoryInfoCard(icon: "bubble.left.and.text.bubble.right", title: "Full Transcript", tint: .indigo) {
+            transcriptContent
+        }
+    }
+
+    @ViewBuilder
+    private var transcriptContent: some View {
+        if isLoadingTranscript && transcriptItems.isEmpty {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Checking for imported transcript...")
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        } else if let transcriptErrorMessage {
+            Label(transcriptErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+        } else if transcriptItems.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("No full transcript imported yet.")
+                    .font(.headline.weight(.semibold))
+                Text("Open the Mac companion, import metadata, choose this session, then run Import Full Transcript. The readable user, Codex, and tool messages will appear here after sync.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("\(transcriptItems.count) readable transcript items imported from this Mac session.")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                ForEach(transcriptItems) { item in
+                    HistoryTranscriptBubble(item: item)
+                }
+            }
+        }
+    }
+
     private var privacyCard: some View {
         HistoryInfoCard(icon: "lock.icloud", title: "Privacy Boundary", tint: .green) {
-            Text("This record contains metadata only. The full Codex conversation, prompts, and command output remain in ~/.codex on the Mac unless you add a separate explicit export flow.")
+            Text("By default, only metadata syncs. Full transcript text appears here only after you manually import one selected session from the Mac companion, and it is stored in your private CloudKit zone.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadTranscript() async {
+        transcriptErrorMessage = nil
+        guard transcriptItems.isEmpty else { return }
+        isLoadingTranscript = true
+        let didLoad = await store.syncHistoryTranscript(for: session.id)
+        isLoadingTranscript = false
+
+        if !didLoad, store.transcriptItems(for: session.id).isEmpty {
+            transcriptErrorMessage = store.lastErrorMessage ?? "Could not load the transcript right now."
+        }
+    }
+}
+
+private struct HistoryTranscriptBubble: View {
+    let item: CodexHistoryTranscriptItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(item.role.title, systemImage: icon)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+                if let phase = item.phase, !phase.isEmpty {
+                    Text(phase)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                Spacer(minLength: 8)
+                Text(item.createdAt.formatted(date: .omitted, time: .shortened))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(item.text)
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(tint.opacity(0.10))
+        }
+    }
+
+    private var icon: String {
+        switch item.role {
+        case .user:
+            "person.crop.circle"
+        case .assistant:
+            "sparkles"
+        case .tool:
+            "terminal"
+        }
+    }
+
+    private var tint: Color {
+        switch item.role {
+        case .user:
+            .blue
+        case .assistant:
+            .green
+        case .tool:
+            .orange
+        }
+    }
+
+    private var background: Color {
+        switch item.role {
+        case .tool:
+            Color(.secondarySystemGroupedBackground)
+        default:
+            tint.opacity(0.10)
         }
     }
 }

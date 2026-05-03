@@ -119,6 +119,47 @@ struct CodexHistorySession: Identifiable, Hashable, Codable, Sendable {
     var syncedAt: Date
 }
 
+enum CodexHistoryTranscriptRole: String, Codable, CaseIterable, Identifiable, Sendable {
+    case user
+    case assistant
+    case tool
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .user: "User"
+        case .assistant: "Codex"
+        case .tool: "Tool"
+        }
+    }
+}
+
+struct CodexHistoryTranscriptItem: Identifiable, Hashable, Codable, Sendable {
+    var id: String
+    var sessionID: String
+    var sequence: Int
+    var role: CodexHistoryTranscriptRole
+    var phase: String?
+    var text: String
+    var createdAt: Date
+}
+
+struct CodexHistoryTranscriptChunk: Identifiable, Hashable, Codable, Sendable {
+    var id: String
+    var sessionID: String
+    var sourceDeviceID: String
+    var chunkIndex: Int
+    var itemCount: Int
+    var text: String
+    var createdAt: Date
+    var syncedAt: Date
+
+    static func recordID(sessionID: String, chunkIndex: Int) -> String {
+        "transcript-\(sessionID)-\(String(format: "%04d", chunkIndex))"
+    }
+}
+
 struct CodexTaskEvent: Identifiable, Hashable, Codable {
     var id: String
     var taskID: String
