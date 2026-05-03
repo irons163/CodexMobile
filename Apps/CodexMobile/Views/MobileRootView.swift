@@ -468,7 +468,7 @@ private struct EmptyFilteredHistoryCard: View {
                 .foregroundStyle(.secondary)
 
             if filter == .fullTranscript {
-                Text("Run Import Full Transcript or Import Recent on the Mac companion, then sync again.")
+                Text("Run Import Selected or a bulk transcript import on the Mac companion, then sync again.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -693,7 +693,7 @@ private struct HistorySessionDetailView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("No full transcript imported yet.")
                     .font(.headline.weight(.semibold))
-                Text("Open the Mac companion, import metadata, choose this session, then run Import Full Transcript. The readable user, Codex, and tool messages will appear here after sync.")
+                Text("Open the Mac companion, import metadata, then import this session or run a bulk transcript import. Readable user, Codex, and tool messages will appear here after sync.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -758,7 +758,7 @@ private struct HistorySessionDetailView: View {
 
     private var privacyCard: some View {
         HistoryInfoCard(icon: "lock.icloud", title: "Privacy Boundary", tint: .green) {
-            Text("By default, only metadata syncs. Full transcript text appears here only after you manually import one selected session from the Mac companion, and it is stored in your private CloudKit zone.")
+            Text("By default, only metadata syncs. Full transcript text appears here only after you explicitly import selected or bulk sessions from the Mac companion, and it is stored in your private CloudKit zone.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }

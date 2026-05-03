@@ -275,7 +275,7 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Mac Codex History", systemImage: "clock.arrow.circlepath")
                         .font(.headline)
-                    Text("Imports local Codex session metadata into your private CloudKit zone: title, workspace, model, and timestamps. Use Import Full Transcript below only when you want readable conversation text copied to private CloudKit.")
+                    Text("Imports local Codex session metadata into your private CloudKit zone: title, workspace, model, and timestamps. Use transcript import below only when you want readable conversation text copied to private CloudKit.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
