@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CompanionRootView: View {
     var store: CodexCloudStore
+    @Environment(\.colorScheme) private var colorScheme
     @State private var agent: CompanionAgent?
     @State private var helperService = CodexHelperServiceController()
     @State private var pendingHelperAction: HelperServiceAction?
@@ -67,17 +68,23 @@ struct CompanionRootView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(CompanionTheme.sidebarBackground(colorScheme))
             .navigationTitle("Codex Companion")
         } detail: {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                executorSettings
-                controls
-                historyImportPanel
-                taskTable
-                Spacer()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    executorSettings
+                    controls
+                    historyImportPanel
+                    taskTable
+                }
+                .padding(28)
+                .frame(maxWidth: 980, alignment: .leading)
             }
-            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(CompanionTheme.screenBackground(colorScheme))
         }
         .task {
             writeBackgroundAgentConfiguration()
@@ -113,12 +120,36 @@ struct CompanionRootView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("CloudKit Mac Companion")
-                .font(.largeTitle.weight(.bold))
-            Text("This app registers your Mac in the private CloudKit relay zone, polls queued tasks, and writes status events back for the iOS app.")
-                .font(.body)
-                .foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: 16) {
+            Image(systemName: "desktopcomputer.and.macbook")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(.blue)
+                .frame(width: 64, height: 64)
+                .background(CompanionTheme.tintFill(.blue, colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("CloudKit Mac Companion")
+                    .font(.system(size: 34, weight: .black, design: .rounded))
+                Text("Registers this Mac in your private CloudKit relay zone, polls queued tasks, and writes status events back for iPhone and iPad.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    CompanionPill(icon: "icloud", text: "Private CloudKit")
+                    CompanionPill(icon: agent?.isRunning == true ? "antenna.radiowaves.left.and.right" : "pause.circle", text: agent?.isRunning == true ? "Polling" : "Foreground idle")
+                    CompanionPill(icon: "wrench.and.screwdriver", text: "Helper: \(helperService.statusText)")
+                }
+            }
+
+            Spacer(minLength: 20)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CompanionTheme.heroGradient(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(CompanionTheme.hairline(colorScheme))
         }
     }
 
@@ -154,8 +185,7 @@ struct CompanionRootView: View {
 
             helperStatus
         }
-        .padding()
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .companionPanel()
     }
 
     private var helperStatus: some View {
@@ -205,6 +235,8 @@ struct CompanionRootView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .padding(12)
+        .background(CompanionTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func writeBackgroundAgentConfiguration() {
@@ -267,6 +299,7 @@ struct CompanionRootView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .companionPanel()
     }
 
     private var historyImportPanel: some View {
@@ -331,8 +364,7 @@ struct CompanionRootView: View {
 
             transcriptImportControls
         }
-        .padding()
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .companionPanel()
     }
 
     private func importCodexHistory() {
@@ -533,7 +565,7 @@ struct CompanionRootView: View {
             }
         }
         .padding(10)
-        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(CompanionTheme.tintFill(.orange, colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func importFullTranscript() {
@@ -762,7 +794,24 @@ struct CompanionRootView: View {
                     Text(task.prompt).lineLimit(1)
                 }
             }
+            .frame(minHeight: 160)
         }
+        .companionPanel()
+    }
+}
+
+private struct CompanionPill: View {
+    let icon: String
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(CompanionTheme.pillBackground(colorScheme), in: Capsule())
     }
 }
 
