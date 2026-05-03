@@ -6,6 +6,7 @@ struct TaskDetailView: View {
     let approval: CodexApproval?
     let onApprovalResponse: @MainActor (CodexApproval, CodexApprovalStatus) async -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isRespondingToApproval = false
     @State private var expandedEventIDs: Set<CodexTaskEvent.ID> = []
 
@@ -21,10 +22,10 @@ struct TaskDetailView: View {
             .padding(.vertical, 16)
             .frame(maxWidth: 760, alignment: .leading)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(MobileTheme.screenBackground(colorScheme))
         .navigationTitle("Task")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
+        .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
     }
 
@@ -53,22 +54,15 @@ struct TaskDetailView: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color.blue.opacity(0.10),
-                        Color.green.opacity(0.08),
-                        Color(.secondarySystemGroupedBackground)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 28, style: .continuous)
-            )
+            .background(MobileTheme.heroGradient(colorScheme, first: .blue, second: .green), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(MobileTheme.hairline(colorScheme))
+            }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "sparkles")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(.blue.opacity(0.26))
+                    .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.36 : 0.26))
                     .padding(18)
             }
         }
@@ -132,7 +126,7 @@ struct TaskDetailView: View {
             DetailRow(label: "Mode", value: approval.executionMode.title)
         }
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var promptCard: some View {
@@ -155,7 +149,7 @@ struct TaskDetailView: View {
                 ContentUnavailableView("No Events", systemImage: "clock", description: Text("The Mac companion has not written any updates yet."))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(events) { event in
@@ -194,6 +188,7 @@ private struct InfoCard<Content: View, Trailing: View>: View {
     var trailing: () -> Trailing
     var tint: Color
     var content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         icon: String,
@@ -216,7 +211,7 @@ private struct InfoCard<Content: View, Trailing: View>: View {
                     .font(.headline)
                     .foregroundStyle(tint)
                     .frame(width: 26, height: 26)
-                    .background(tint.opacity(0.12), in: Circle())
+                    .background(MobileTheme.tintFill(tint, colorScheme), in: Circle())
                 Text(title)
                     .font(.headline.weight(.bold))
                 Spacer(minLength: 8)
@@ -227,10 +222,10 @@ private struct InfoCard<Content: View, Trailing: View>: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.05))
+                .strokeBorder(MobileTheme.hairline(colorScheme))
         }
     }
 }
@@ -259,6 +254,7 @@ private struct DetailRow: View {
 private struct MetaPill: View {
     var icon: String
     var text: String
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Label(text, systemImage: icon)
@@ -268,7 +264,7 @@ private struct MetaPill: View {
             .truncationMode(.middle)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+            .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
     }
 }
 
@@ -276,6 +272,7 @@ private struct TimelineEventCard: View {
     let event: CodexTaskEvent
     let isExpanded: Bool
     let onToggleExpanded: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     private var isLong: Bool {
         event.message.count > 360 || event.message.split(separator: "\n").count > 8
@@ -288,7 +285,7 @@ private struct TimelineEventCard: View {
                     .fill(event.kind.tint)
                     .frame(width: 9, height: 9)
                     .overlay {
-                        Circle().stroke(.background, lineWidth: 2)
+                        Circle().stroke(MobileTheme.screenBackground(colorScheme), lineWidth: 2)
                     }
                 Rectangle()
                     .fill(event.kind.tint.opacity(0.18))
@@ -327,10 +324,10 @@ private struct TimelineEventCard: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.05))
+                    .strokeBorder(MobileTheme.hairline(colorScheme))
             }
         }
     }
@@ -345,7 +342,7 @@ private struct TimelineEventCard: View {
                 .textSelection(.enabled)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         } else {
             Text(event.message)
                 .font(.subheadline)
@@ -358,6 +355,7 @@ private struct TimelineEventCard: View {
 
 private struct ApprovalStatusBadge: View {
     let status: CodexApprovalStatus
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text(status.title)
@@ -366,7 +364,7 @@ private struct ApprovalStatusBadge: View {
             .foregroundStyle(status.tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(status.tint.opacity(0.14), in: Capsule())
+            .background(status.tint.opacity(colorScheme == .dark ? 0.22 : 0.14), in: Capsule())
     }
 }
 

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MobileRootView: View {
     var store: CodexCloudStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedSidebarItem: SidebarItem?
     @State private var isShowingComposer = false
@@ -169,7 +170,7 @@ struct MobileRootView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color(.systemGroupedBackground))
+        .background(MobileTheme.screenBackground(colorScheme))
         .navigationTitle("Codex Mobile")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -296,6 +297,7 @@ private struct DashboardHeroCard: View {
     let macCount: Int
     let backendMode: CodexCloudBackendMode
     let isSyncing: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -316,7 +318,7 @@ private struct DashboardHeroCard: View {
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.blue)
                     .frame(width: 42, height: 42)
-                    .background(.white.opacity(0.72), in: Circle())
+                    .background(MobileTheme.pillBackground(colorScheme), in: Circle())
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -333,22 +335,15 @@ private struct DashboardHeroCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color.blue.opacity(0.14),
-                    Color.green.opacity(0.10),
-                    Color(.secondarySystemGroupedBackground)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
-        )
+        .background(MobileTheme.heroGradient(colorScheme), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(MobileTheme.hairline(colorScheme))
+        }
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "sparkles")
                 .font(.largeTitle.weight(.bold))
-                .foregroundStyle(.blue.opacity(0.16))
+                .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.28 : 0.16))
                 .padding(18)
         }
     }
@@ -380,6 +375,7 @@ private struct ModeNoticeCard: View {
 private struct SectionHeader: View {
     let title: String
     let count: Int
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack {
@@ -390,7 +386,7 @@ private struct SectionHeader: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
         }
     }
 }
@@ -479,6 +475,7 @@ private struct EmptyFilteredHistoryCard: View {
 
 private struct HistorySessionRow: View {
     let session: CodexHistorySession
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -500,7 +497,7 @@ private struct HistorySessionRow: View {
                     .foregroundStyle(.blue)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(.blue.opacity(0.12), in: Capsule())
+                    .background(MobileTheme.tintFill(.blue, colorScheme), in: Capsule())
             }
 
             Text(session.title)
@@ -521,6 +518,7 @@ private struct HistorySessionRow: View {
 
 private struct FullTranscriptBadge: View {
     let itemCount: Int
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Label(itemCount > 0 ? "Full" : "Full", systemImage: "text.bubble.fill")
@@ -529,7 +527,7 @@ private struct FullTranscriptBadge: View {
             .foregroundStyle(.indigo)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(.indigo.opacity(0.12), in: Capsule())
+            .background(MobileTheme.tintFill(.indigo, colorScheme), in: Capsule())
             .accessibilityLabel("Full transcript imported")
     }
 }
@@ -538,6 +536,7 @@ private struct HistorySessionDetailView: View {
     let session: CodexHistorySession
     let store: CodexCloudStore
     let newTask: (CodexHistorySession) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isLoadingTranscript = false
     @State private var transcriptErrorMessage: String?
     @State private var transcriptSearchText = ""
@@ -554,10 +553,10 @@ private struct HistorySessionDetailView: View {
             .padding(.vertical, 16)
             .frame(maxWidth: 760, alignment: .leading)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(MobileTheme.screenBackground(colorScheme))
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
+        .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .task(id: session.id) {
             await loadTranscript()
@@ -598,7 +597,7 @@ private struct HistorySessionDetailView: View {
                     .foregroundStyle(.blue)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(.blue.opacity(0.12), in: Capsule())
+                    .background(MobileTheme.tintFill(.blue, colorScheme), in: Capsule())
 
                 Spacer()
 
@@ -632,22 +631,15 @@ private struct HistorySessionDetailView: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color.cyan.opacity(0.12),
-                        Color.blue.opacity(0.08),
-                        Color(.secondarySystemGroupedBackground)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 28, style: .continuous)
-            )
+            .background(MobileTheme.heroGradient(colorScheme, first: .cyan, second: .blue), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(MobileTheme.hairline(colorScheme))
+            }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.title2.weight(.semibold))
-                    .foregroundStyle(.blue.opacity(0.24))
+                    .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.34 : 0.24))
                     .padding(18)
             }
         }
@@ -665,7 +657,7 @@ private struct HistorySessionDetailView: View {
                 HistoryDetailRow(label: "Synced", value: session.syncedAt.formatted(date: .abbreviated, time: .shortened))
             }
             .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 
@@ -753,7 +745,7 @@ private struct HistorySessionDetailView: View {
         .font(.subheadline)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var privacyCard: some View {
@@ -779,6 +771,7 @@ private struct HistorySessionDetailView: View {
 
 private struct HistoryTranscriptBubble: View {
     let item: CodexHistoryTranscriptItem
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -792,7 +785,7 @@ private struct HistoryTranscriptBubble: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
                 }
                 Spacer(minLength: 8)
                 Text(item.createdAt.formatted(date: .omitted, time: .shortened))
@@ -810,7 +803,7 @@ private struct HistoryTranscriptBubble: View {
         .background(background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(tint.opacity(0.10))
+                .strokeBorder(colorScheme == .dark ? tint.opacity(0.18) : tint.opacity(0.10))
         }
     }
 
@@ -839,9 +832,9 @@ private struct HistoryTranscriptBubble: View {
     private var background: Color {
         switch item.role {
         case .tool:
-            Color(.secondarySystemGroupedBackground)
+            MobileTheme.insetBackground(colorScheme)
         default:
-            tint.opacity(0.10)
+            tint.opacity(colorScheme == .dark ? 0.16 : 0.10)
         }
     }
 }
@@ -851,6 +844,7 @@ private struct HistoryInfoCard<Content: View>: View {
     var title: String
     var tint: Color
     @ViewBuilder var content: Content
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -861,10 +855,10 @@ private struct HistoryInfoCard<Content: View>: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.05))
+                .strokeBorder(MobileTheme.hairline(colorScheme))
         }
     }
 }
@@ -893,6 +887,7 @@ private struct HistoryDetailRow: View {
 private struct HistoryMetaPill: View {
     var icon: String
     var text: String
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Label(text, systemImage: icon)
@@ -901,7 +896,7 @@ private struct HistoryMetaPill: View {
             .lineLimit(1)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(.white.opacity(0.72), in: Capsule())
+            .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
     }
 }
 
@@ -957,17 +952,18 @@ private struct CompanionStepRow: View {
 
 private struct EmptyDetailView: View {
     let newTask: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
+            MobileTheme.screenBackground(colorScheme).ignoresSafeArea()
 
             VStack(spacing: 16) {
                 Image(systemName: "iphone.and.arrow.forward")
                     .font(.system(size: 46, weight: .semibold))
                     .foregroundStyle(.blue)
                     .frame(width: 86, height: 86)
-                    .background(.blue.opacity(0.12), in: Circle())
+                    .background(MobileTheme.tintFill(.blue, colorScheme), in: Circle())
 
                 Text("Ready when your Mac is")
                     .font(.title2.weight(.bold))
@@ -1016,6 +1012,7 @@ private struct TaskRow: View {
 
 private struct DeviceRow: View {
     let device: CodexDevice
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1023,7 +1020,7 @@ private struct DeviceRow: View {
                 .font(.headline)
                 .foregroundStyle(.blue)
                 .frame(width: 38, height: 38)
-                .background(.blue.opacity(0.12), in: Circle())
+                .background(MobileTheme.tintFill(.blue, colorScheme), in: Circle())
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(device.name)
@@ -1043,6 +1040,7 @@ private struct DeviceRow: View {
 private struct DashboardPill: View {
     let icon: String
     let text: String
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Label(text, systemImage: icon)
@@ -1051,7 +1049,7 @@ private struct DashboardPill: View {
             .lineLimit(1)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(.white.opacity(0.72), in: Capsule())
+            .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
     }
 }
 
@@ -1071,6 +1069,7 @@ private struct ErrorToast: View {
 
 struct StatusBadge: View {
     let status: CodexTaskStatus
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text(status.title)
@@ -1094,7 +1093,7 @@ struct StatusBadge: View {
     }
 
     private var background: Color {
-        foreground.opacity(0.14)
+        foreground.opacity(colorScheme == .dark ? 0.22 : 0.14)
     }
 }
 
@@ -1117,12 +1116,6 @@ private extension View {
     }
 
     func dashboardCard() -> some View {
-        padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.05))
-            }
+        mobileCard()
     }
 }

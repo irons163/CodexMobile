@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TaskComposerView: View {
     var store: CodexCloudStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var prompt: String
     @State private var workspaceAlias: String
@@ -44,10 +45,10 @@ struct TaskComposerView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(MobileTheme.screenBackground(colorScheme))
             .navigationTitle("New Task")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
+            .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -82,22 +83,15 @@ struct TaskComposerView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color.blue.opacity(0.14),
-                    Color.green.opacity(0.09),
-                    Color(.secondarySystemGroupedBackground)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
-        )
+        .background(MobileTheme.heroGradient(colorScheme, first: .blue, second: .green), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(MobileTheme.hairline(colorScheme))
+        }
         .overlay(alignment: .topTrailing) {
             Image(systemName: "paperplane.fill")
                 .font(.title2.weight(.bold))
-                .foregroundStyle(.blue.opacity(0.28))
+                .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.38 : 0.28))
                 .padding(18)
         }
     }
@@ -121,7 +115,7 @@ struct TaskComposerView: View {
                                 .font(.headline)
                                 .foregroundStyle(.blue)
                                 .frame(width: 38, height: 38)
-                                .background(.blue.opacity(0.12), in: Circle())
+                                .background(MobileTheme.tintFill(.blue, colorScheme), in: Circle())
 
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(selectedMacDevice.name)
@@ -139,7 +133,7 @@ struct TaskComposerView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -154,7 +148,7 @@ struct TaskComposerView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 
@@ -178,7 +172,7 @@ struct TaskComposerView: View {
                     .padding(.horizontal, -4)
             }
             .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture {
                 isPromptFocused = true
             }
@@ -191,7 +185,7 @@ struct TaskComposerView: View {
                 .font(.headline)
                 .foregroundStyle(.orange)
                 .frame(width: 30, height: 30)
-                .background(.orange.opacity(0.12), in: Circle())
+                .background(MobileTheme.tintFill(.orange, colorScheme), in: Circle())
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Approval stays on mobile")
@@ -202,7 +196,11 @@ struct TaskComposerView: View {
             }
         }
         .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(MobileTheme.hairline(colorScheme))
+        }
     }
 
     private var sendBar: some View {
@@ -261,6 +259,7 @@ private struct ComposerCard<Content: View>: View {
     let title: String
     let tint: Color
     @ViewBuilder var content: Content
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -272,16 +271,17 @@ private struct ComposerCard<Content: View>: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.05))
+                .strokeBorder(MobileTheme.hairline(colorScheme))
         }
     }
 }
 
 private struct NoMacCompanionView: View {
     var store: CodexCloudStore
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -290,7 +290,7 @@ private struct NoMacCompanionView: View {
                     .font(.title3)
                     .foregroundStyle(.orange)
                     .frame(width: 38, height: 38)
-                    .background(.orange.opacity(0.12), in: Circle())
+                    .background(MobileTheme.tintFill(.orange, colorScheme), in: Circle())
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("No Mac Companion Online")
@@ -320,6 +320,6 @@ private struct NoMacCompanionView: View {
             .disabled(store.isSyncing)
         }
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
