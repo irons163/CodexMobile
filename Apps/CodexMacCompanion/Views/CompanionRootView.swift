@@ -8,6 +8,7 @@ struct CompanionRootView: View {
     @State private var historyImportState = HistoryImportState.idle
     @State private var transcriptImportState = TranscriptImportState.idle
     @State private var transcriptImportTask: Task<Void, Never>?
+    @State private var failedTranscriptImports: [TranscriptImportFailure] = []
     @State private var selectedTranscriptSessionID: CodexHistorySession.ID?
     @State private var backgroundAgentConfigMessage: String?
     @AppStorage("Companion.transcriptImportScope") private var transcriptImportScopeRaw = TranscriptImportScope.recent7Days.rawValue
@@ -490,7 +491,49 @@ struct CompanionRootView: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+
+            if !failedTranscriptImports.isEmpty {
+                failedTranscriptImportPanel
+            }
         }
+    }
+
+    private var failedTranscriptImportPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Failed Imports", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.orange)
+                Spacer()
+                Button {
+                    retryFailedTranscriptImports()
+                } label: {
+                    Label("Retry Failed", systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                .disabled(transcriptImportState.isImporting)
+            }
+
+            ForEach(Array(failedTranscriptImports.prefix(5))) { failure in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(failure.session.title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Text(failure.message)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+
+            if failedTranscriptImports.count > 5 {
+                Text("+ \(failedTranscriptImports.count - 5) more failed imports")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func importFullTranscript() {
@@ -499,6 +542,7 @@ struct CompanionRootView: View {
             return
         }
 
+        failedTranscriptImports = []
         selectedTranscriptSessionID = session.id
         transcriptImportState = .reading(session.title)
         let sourceDeviceID = store.currentDeviceID
@@ -520,12 +564,14 @@ struct CompanionRootView: View {
             } catch is CancellationError {
                 transcriptImportState = .cancelled(imported: 0, skippedAlreadySynced: 0, failed: 0)
             } catch {
+                failedTranscriptImports = [TranscriptImportFailure(session: session, message: error.localizedDescription)]
                 transcriptImportState = .failure(error.localizedDescription)
             }
         }
     }
 
     private func importAllFullTranscripts() {
+        failedTranscriptImports = []
         transcriptImportState = .preparingAll
         let sourceDeviceID = store.currentDeviceID
         let scope = transcriptImportScope
@@ -588,9 +634,12 @@ struct CompanionRootView: View {
                         importedSessions += 1
                         totalItems += itemCount
                         totalChunks += chunks.count
+                    } catch is CancellationError {
+                        throw CancellationError()
                     } catch {
                         failedSessions += 1
                         lastErrorMessage = error.localizedDescription
+                        failedTranscriptImports.append(TranscriptImportFailure(session: session, message: error.localizedDescription))
                     }
                 }
 
@@ -609,6 +658,73 @@ struct CompanionRootView: View {
                 transcriptImportState = .cancelled(
                     imported: importedSessions,
                     skippedAlreadySynced: skippedAlreadySyncedSessions,
+                    failed: failedSessions
+                )
+            } catch {
+                transcriptImportState = .failure(error.localizedDescription)
+            }
+        }
+    }
+
+    private func retryFailedTranscriptImports() {
+        let sessionsToRetry = failedTranscriptImports.map(\.session)
+        guard !sessionsToRetry.isEmpty else { return }
+
+        failedTranscriptImports = []
+        transcriptImportState = .preparingAll
+        let sourceDeviceID = store.currentDeviceID
+
+        transcriptImportTask?.cancel()
+        transcriptImportTask = Task {
+            defer { transcriptImportTask = nil }
+            var importedSessions = 0
+            var failedSessions = 0
+            var totalItems = 0
+            var totalChunks = 0
+            var lastErrorMessage: String?
+
+            do {
+                for (offset, session) in sessionsToRetry.enumerated() {
+                    try Task.checkCancellation()
+                    let current = offset + 1
+                    transcriptImportState = .readingAll(current: current, total: sessionsToRetry.count, title: session.title)
+
+                    do {
+                        let chunks = try await Task.detached(priority: .userInitiated) {
+                            try CodexHistoryImporter().loadTranscriptChunks(for: session, sourceDeviceID: sourceDeviceID)
+                        }.value
+                        let itemCount = chunks.reduce(0) { $0 + $1.itemCount }
+                        transcriptImportState = .syncingAll(current: current, total: sessionsToRetry.count, chunks: chunks.count)
+                        try Task.checkCancellation()
+                        try await store.replaceHistoryTranscriptChunks(sessionID: session.id, chunks: chunks)
+                        try Task.checkCancellation()
+                        importedSessions += 1
+                        totalItems += itemCount
+                        totalChunks += chunks.count
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        failedSessions += 1
+                        lastErrorMessage = error.localizedDescription
+                        failedTranscriptImports.append(TranscriptImportFailure(session: session, message: error.localizedDescription))
+                    }
+                }
+
+                if importedSessions == 0, let lastErrorMessage {
+                    transcriptImportState = .failure(lastErrorMessage)
+                } else {
+                    transcriptImportState = .successAll(
+                        imported: importedSessions,
+                        items: totalItems,
+                        chunks: totalChunks,
+                        skippedAlreadySynced: 0,
+                        failed: failedSessions
+                    )
+                }
+            } catch is CancellationError {
+                transcriptImportState = .cancelled(
+                    imported: importedSessions,
+                    skippedAlreadySynced: 0,
                     failed: failedSessions
                 )
             } catch {
@@ -648,6 +764,13 @@ struct CompanionRootView: View {
             }
         }
     }
+}
+
+private struct TranscriptImportFailure: Identifiable, Equatable {
+    var session: CodexHistorySession
+    var message: String
+
+    var id: CodexHistorySession.ID { session.id }
 }
 
 private enum HistoryImportState: Equatable {
