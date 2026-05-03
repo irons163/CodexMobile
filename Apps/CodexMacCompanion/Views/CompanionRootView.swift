@@ -477,12 +477,12 @@ struct CompanionRootView: View {
                 Label("Synced \(items) transcript items in \(chunks) chunks.", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.green)
-            case .successAll(let sessions, let items, let chunks, let skipped):
-                Label("Synced \(sessions) sessions, \(items) transcript items, and \(chunks) chunks. Skipped \(skipped).", systemImage: "checkmark.circle.fill")
+            case .successAll(let imported, let items, let chunks, let skippedAlreadySynced, let failed):
+                Label("Imported \(imported), skipped already synced \(skippedAlreadySynced), failed \(failed). \(items) items in \(chunks) chunks.", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(skipped == 0 ? .green : .orange)
-            case .cancelled(let imported, let skipped):
-                Label("Cancelled. Imported \(imported) sessions before stopping. Skipped \(skipped).", systemImage: "xmark.circle.fill")
+                    .foregroundStyle(failed == 0 ? .green : .orange)
+            case .cancelled(let imported, let skippedAlreadySynced, let failed):
+                Label("Cancelled. Imported \(imported), skipped already synced \(skippedAlreadySynced), failed \(failed).", systemImage: "xmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             case .failure(let message):
@@ -518,7 +518,7 @@ struct CompanionRootView: View {
                 try Task.checkCancellation()
                 transcriptImportState = .success(items: itemCount, chunks: chunks.count)
             } catch is CancellationError {
-                transcriptImportState = .cancelled(imported: 0, skipped: 0)
+                transcriptImportState = .cancelled(imported: 0, skippedAlreadySynced: 0, failed: 0)
             } catch {
                 transcriptImportState = .failure(error.localizedDescription)
             }
@@ -534,43 +534,54 @@ struct CompanionRootView: View {
         transcriptImportTask = Task {
             defer { transcriptImportTask = nil }
             var importedSessions = 0
-            var skippedSessions = 0
+            var skippedAlreadySyncedSessions = 0
+            var failedSessions = 0
             do {
                 try Task.checkCancellation()
                 let allSessions = try await Task.detached(priority: .userInitiated) {
                     try CodexHistoryImporter().loadSessions(sourceDeviceID: sourceDeviceID)
                 }.value
-                let sessions = scope.filter(allSessions, referenceDate: Date())
+                let scopedSessions = scope.filter(allSessions, referenceDate: Date())
                 try Task.checkCancellation()
 
-                guard !sessions.isEmpty else {
+                guard !scopedSessions.isEmpty else {
                     transcriptImportState = .failure("No local Codex sessions matched \(scope.title.lowercased()).")
                     return
                 }
 
-                historyImportState = .syncing(completed: 0, total: sessions.count)
-                try await store.upsertHistorySessions(sessions) { completed, total in
+                historyImportState = .syncing(completed: 0, total: scopedSessions.count)
+                try await store.upsertHistorySessions(scopedSessions) { completed, total in
                     historyImportState = .syncing(completed: completed, total: total)
                 }
                 try Task.checkCancellation()
-                historyImportState = .success(sessions.count)
-                selectedTranscriptSessionID = selectedTranscriptSessionID ?? sessions.first?.id
+                historyImportState = .success(scopedSessions.count)
+                selectedTranscriptSessionID = selectedTranscriptSessionID ?? scopedSessions.first?.id
+
+                let scopedSessionIDs = Set(scopedSessions.map(\.id))
+                let scopedSessionOrder = Dictionary(uniqueKeysWithValues: scopedSessions.enumerated().map { ($0.element.id, $0.offset) })
+                let refreshedSessions = store.historySessions
+                    .filter { scopedSessionIDs.contains($0.id) }
+                    .sorted { first, second in
+                        (scopedSessionOrder[first.id] ?? Int.max) < (scopedSessionOrder[second.id] ?? Int.max)
+                    }
+                let sessionsToImport = refreshedSessions.filter { !isFullTranscriptCurrent(for: $0) }
+                skippedAlreadySyncedSessions = refreshedSessions.count - sessionsToImport.count
 
                 var totalItems = 0
                 var totalChunks = 0
                 var lastErrorMessage: String?
 
-                for (offset, session) in sessions.enumerated() {
+                for (offset, session) in sessionsToImport.enumerated() {
                     try Task.checkCancellation()
                     let current = offset + 1
-                    transcriptImportState = .readingAll(current: current, total: sessions.count, title: session.title)
+                    transcriptImportState = .readingAll(current: current, total: sessionsToImport.count, title: session.title)
 
                     do {
                         let chunks = try await Task.detached(priority: .userInitiated) {
                             try CodexHistoryImporter().loadTranscriptChunks(for: session, sourceDeviceID: sourceDeviceID)
                         }.value
                         let itemCount = chunks.reduce(0) { $0 + $1.itemCount }
-                        transcriptImportState = .syncingAll(current: current, total: sessions.count, chunks: chunks.count)
+                        transcriptImportState = .syncingAll(current: current, total: sessionsToImport.count, chunks: chunks.count)
                         try Task.checkCancellation()
                         try await store.replaceHistoryTranscriptChunks(sessionID: session.id, chunks: chunks)
                         try Task.checkCancellation()
@@ -578,7 +589,7 @@ struct CompanionRootView: View {
                         totalItems += itemCount
                         totalChunks += chunks.count
                     } catch {
-                        skippedSessions += 1
+                        failedSessions += 1
                         lastErrorMessage = error.localizedDescription
                     }
                 }
@@ -587,14 +598,19 @@ struct CompanionRootView: View {
                     transcriptImportState = .failure(lastErrorMessage)
                 } else {
                     transcriptImportState = .successAll(
-                        sessions: importedSessions,
+                        imported: importedSessions,
                         items: totalItems,
                         chunks: totalChunks,
-                        skipped: skippedSessions
+                        skippedAlreadySynced: skippedAlreadySyncedSessions,
+                        failed: failedSessions
                     )
                 }
             } catch is CancellationError {
-                transcriptImportState = .cancelled(imported: importedSessions, skipped: skippedSessions)
+                transcriptImportState = .cancelled(
+                    imported: importedSessions,
+                    skippedAlreadySynced: skippedAlreadySyncedSessions,
+                    failed: failedSessions
+                )
             } catch {
                 transcriptImportState = .failure(error.localizedDescription)
             }
@@ -604,6 +620,14 @@ struct CompanionRootView: View {
     private func cancelTranscriptImport() {
         transcriptImportState = .cancelling
         transcriptImportTask?.cancel()
+    }
+
+    private func isFullTranscriptCurrent(for session: CodexHistorySession) -> Bool {
+        guard session.hasImportedFullTranscript,
+              let fullTranscriptSyncedAt = session.fullTranscriptSyncedAt else {
+            return false
+        }
+        return fullTranscriptSyncedAt >= session.updatedAt
     }
 
     private var taskTable: some View {
@@ -694,8 +718,8 @@ private enum TranscriptImportState: Equatable {
     case syncing(chunks: Int)
     case syncingAll(current: Int, total: Int, chunks: Int)
     case success(items: Int, chunks: Int)
-    case successAll(sessions: Int, items: Int, chunks: Int, skipped: Int)
-    case cancelled(imported: Int, skipped: Int)
+    case successAll(imported: Int, items: Int, chunks: Int, skippedAlreadySynced: Int, failed: Int)
+    case cancelled(imported: Int, skippedAlreadySynced: Int, failed: Int)
     case failure(String)
 
     var isImporting: Bool {
