@@ -25,6 +25,51 @@ enum CloudAccountAvailabilityError: Error, LocalizedError {
     }
 }
 
+enum CloudKitOperationTimeoutError: Error, LocalizedError {
+    case timedOut(operation: String, seconds: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .timedOut(let operation, let seconds):
+            "\(operation) timed out after \(seconds) seconds."
+        }
+    }
+}
+
+private final class CloudKitAccountStatusContinuationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<CKAccountStatus, Error>?
+    private var result: Result<CKAccountStatus, Error>?
+
+    func setContinuation(_ continuation: CheckedContinuation<CKAccountStatus, Error>) {
+        lock.lock()
+        if let result {
+            self.result = nil
+            lock.unlock()
+            continuation.resume(with: result)
+            return
+        }
+
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(with result: Result<CKAccountStatus, Error>) {
+        lock.lock()
+        guard let continuation else {
+            if self.result == nil {
+                self.result = result
+            }
+            lock.unlock()
+            return
+        }
+
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(with: result)
+    }
+}
+
 extension CKAccountStatus {
     var displayName: String {
         switch self {
@@ -78,7 +123,8 @@ final class CodexCloudStore {
 
     func bootstrap() async {
         do {
-            let accountStatus = try await container.accountStatus()
+            statusMessage = "Checking iCloud account..."
+            let accountStatus = try await cloudKitAccountStatus(timeoutSeconds: 10)
             guard accountStatus == .available else {
                 if activateSimulatorDemoIfNeeded(reason: "CloudKit is unavailable in this simulator because the simulator is not signed into iCloud (\(accountStatus.displayName)).") {
                     return
@@ -86,8 +132,11 @@ final class CodexCloudStore {
                 throw CloudAccountAvailabilityError.unavailable(accountStatus)
             }
 
+            statusMessage = "Preparing CloudKit..."
             try await prepareCloudKit()
+            statusMessage = "Registering this device..."
             try await upsertCurrentDevice()
+            statusMessage = "Refreshing relay records..."
             try await refreshAll(includeHistory: false)
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit failed during simulator bootstrap: \(error.localizedDescription)") {
@@ -622,6 +671,32 @@ final class CodexCloudStore {
         notificationInfo.shouldSendContentAvailable = true
         subscription.notificationInfo = notificationInfo
         _ = try? await database.save(subscription)
+    }
+
+    private func cloudKitAccountStatus(timeoutSeconds: Int) async throws -> CKAccountStatus {
+        let box = CloudKitAccountStatusContinuationBox()
+        Task.detached {
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            box.resume(with: .failure(CloudKitOperationTimeoutError.timedOut(
+                operation: "CloudKit account check",
+                seconds: timeoutSeconds
+            )))
+        }
+
+        Task.detached {
+            let container = CKContainer(identifier: CloudSchema.containerIdentifier)
+            container.accountStatus { status, error in
+                if let error {
+                    box.resume(with: .failure(error))
+                } else {
+                    box.resume(with: .success(status))
+                }
+            }
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            box.setContinuation(continuation)
+        }
     }
 
     private func upsertCurrentDevice() async throws {
