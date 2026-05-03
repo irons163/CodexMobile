@@ -361,7 +361,7 @@ struct CompanionRootView: View {
                 .foregroundStyle(.secondary)
 
             if store.historySessions.isEmpty {
-                Text("Import metadata first so the companion can map a local ~/.codex session file to a CloudKit history record.")
+                Text("Import all can scan ~/.codex, sync metadata, and then upload every readable transcript in one run.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -378,23 +378,47 @@ struct CompanionRootView: View {
                     Button {
                         importFullTranscript()
                     } label: {
-                        Label("Import Full Transcript", systemImage: "doc.text.magnifyingglass")
+                        Label("Import Selected", systemImage: "doc.text.magnifyingglass")
                     }
                     .buttonStyle(.bordered)
-                    .disabled(transcriptImportState.isImporting || selectedTranscriptSession == nil)
+                    .disabled(transcriptImportState.isImporting || historyImportState.isImporting || selectedTranscriptSession == nil)
                 }
             }
 
+            Button {
+                importAllFullTranscripts()
+            } label: {
+                Label("Import All Full Transcripts", systemImage: "tray.and.arrow.down.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(transcriptImportState.isImporting || historyImportState.isImporting)
+
             switch transcriptImportState {
             case .idle:
-                Text("Full transcript import is manual and per-session.")
+                Text("Full transcript import is explicit. You can import one selected session or all local sessions.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .preparingAll:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Scanning ~/.codex and syncing metadata before importing all transcripts...")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             case .reading(let title):
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
                     Text("Reading transcript for \(title)...")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            case .readingAll(let current, let total, let title):
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Reading \(current) / \(total): \(title)")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -406,10 +430,26 @@ struct CompanionRootView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            case .syncingAll(let current, let total, let chunks):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Syncing transcript \(current) / \(total) (\(chunks) chunks)...")
+                    }
+                    ProgressView(value: Double(current), total: Double(max(total, 1)))
+                        .frame(maxWidth: 260)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             case .success(let items, let chunks):
                 Label("Synced \(items) transcript items in \(chunks) chunks.", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.green)
+            case .successAll(let sessions, let items, let chunks, let skipped):
+                Label("Synced \(sessions) sessions, \(items) transcript items, and \(chunks) chunks. Skipped \(skipped).", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(skipped == 0 ? .green : .orange)
             case .failure(let message):
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -437,6 +477,70 @@ struct CompanionRootView: View {
                 transcriptImportState = .syncing(chunks: chunks.count)
                 try await store.replaceHistoryTranscriptChunks(sessionID: session.id, chunks: chunks)
                 transcriptImportState = .success(items: itemCount, chunks: chunks.count)
+            } catch {
+                transcriptImportState = .failure(error.localizedDescription)
+            }
+        }
+    }
+
+    private func importAllFullTranscripts() {
+        transcriptImportState = .preparingAll
+        let sourceDeviceID = store.currentDeviceID
+
+        Task {
+            do {
+                let sessions = try await Task.detached(priority: .userInitiated) {
+                    try CodexHistoryImporter().loadSessions(sourceDeviceID: sourceDeviceID)
+                }.value
+
+                guard !sessions.isEmpty else {
+                    transcriptImportState = .failure("No local Codex sessions were found in ~/.codex.")
+                    return
+                }
+
+                historyImportState = .syncing(completed: 0, total: sessions.count)
+                try await store.upsertHistorySessions(sessions) { completed, total in
+                    historyImportState = .syncing(completed: completed, total: total)
+                }
+                historyImportState = .success(sessions.count)
+                selectedTranscriptSessionID = selectedTranscriptSessionID ?? sessions.first?.id
+
+                var importedSessions = 0
+                var skippedSessions = 0
+                var totalItems = 0
+                var totalChunks = 0
+                var lastErrorMessage: String?
+
+                for (offset, session) in sessions.enumerated() {
+                    let current = offset + 1
+                    transcriptImportState = .readingAll(current: current, total: sessions.count, title: session.title)
+
+                    do {
+                        let chunks = try await Task.detached(priority: .userInitiated) {
+                            try CodexHistoryImporter().loadTranscriptChunks(for: session, sourceDeviceID: sourceDeviceID)
+                        }.value
+                        let itemCount = chunks.reduce(0) { $0 + $1.itemCount }
+                        transcriptImportState = .syncingAll(current: current, total: sessions.count, chunks: chunks.count)
+                        try await store.replaceHistoryTranscriptChunks(sessionID: session.id, chunks: chunks)
+                        importedSessions += 1
+                        totalItems += itemCount
+                        totalChunks += chunks.count
+                    } catch {
+                        skippedSessions += 1
+                        lastErrorMessage = error.localizedDescription
+                    }
+                }
+
+                if importedSessions == 0, let lastErrorMessage {
+                    transcriptImportState = .failure(lastErrorMessage)
+                } else {
+                    transcriptImportState = .successAll(
+                        sessions: importedSessions,
+                        items: totalItems,
+                        chunks: totalChunks,
+                        skipped: skippedSessions
+                    )
+                }
             } catch {
                 transcriptImportState = .failure(error.localizedDescription)
             }
@@ -483,16 +587,20 @@ private enum HistoryImportState: Equatable {
 
 private enum TranscriptImportState: Equatable {
     case idle
+    case preparingAll
     case reading(String)
+    case readingAll(current: Int, total: Int, title: String)
     case syncing(chunks: Int)
+    case syncingAll(current: Int, total: Int, chunks: Int)
     case success(items: Int, chunks: Int)
+    case successAll(sessions: Int, items: Int, chunks: Int, skipped: Int)
     case failure(String)
 
     var isImporting: Bool {
         switch self {
-        case .reading, .syncing:
+        case .preparingAll, .reading, .readingAll, .syncing, .syncingAll:
             true
-        case .idle, .success, .failure:
+        case .idle, .success, .successAll, .failure:
             false
         }
     }
