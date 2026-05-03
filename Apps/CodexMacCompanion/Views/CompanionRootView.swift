@@ -9,6 +9,7 @@ struct CompanionRootView: View {
     @State private var transcriptImportState = TranscriptImportState.idle
     @State private var selectedTranscriptSessionID: CodexHistorySession.ID?
     @State private var backgroundAgentConfigMessage: String?
+    @AppStorage("Companion.transcriptImportScope") private var transcriptImportScopeRaw = TranscriptImportScope.recent7Days.rawValue
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
     @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
     @AppStorage("Companion.workspaceRoot") private var workspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
@@ -36,6 +37,10 @@ struct CompanionRootView: View {
         Binding {
             selectedTranscriptSession?.id
         } set: { selectedTranscriptSessionID = $0 }
+    }
+
+    private var transcriptImportScope: TranscriptImportScope {
+        TranscriptImportScope(rawValue: transcriptImportScopeRaw) ?? .recent7Days
     }
 
     var body: some View {
@@ -361,7 +366,7 @@ struct CompanionRootView: View {
                 .foregroundStyle(.secondary)
 
             if store.historySessions.isEmpty {
-                Text("Import all can scan ~/.codex, sync metadata, and then upload every readable transcript in one run.")
+                Text("Bulk import can scan ~/.codex, sync metadata, then upload readable transcripts for the selected time range.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -385,24 +390,32 @@ struct CompanionRootView: View {
                 }
             }
 
+            Picker("Bulk Range", selection: $transcriptImportScopeRaw) {
+                ForEach(TranscriptImportScope.allCases) { scope in
+                    Text(scope.title).tag(scope.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 360)
+
             Button {
                 importAllFullTranscripts()
             } label: {
-                Label("Import All Full Transcripts", systemImage: "tray.and.arrow.down.fill")
+                Label(transcriptImportScope.buttonTitle, systemImage: "tray.and.arrow.down.fill")
             }
             .buttonStyle(.borderedProminent)
             .disabled(transcriptImportState.isImporting || historyImportState.isImporting)
 
             switch transcriptImportState {
             case .idle:
-                Text("Full transcript import is explicit. You can import one selected session or all local sessions.")
+                Text("Full transcript import is explicit. Selected import ignores the range; bulk import uses \(transcriptImportScope.title).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .preparingAll:
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Scanning ~/.codex and syncing metadata before importing all transcripts...")
+                    Text("Scanning ~/.codex and syncing metadata for \(transcriptImportScope.title.lowercased())...")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -486,15 +499,17 @@ struct CompanionRootView: View {
     private func importAllFullTranscripts() {
         transcriptImportState = .preparingAll
         let sourceDeviceID = store.currentDeviceID
+        let scope = transcriptImportScope
 
         Task {
             do {
-                let sessions = try await Task.detached(priority: .userInitiated) {
+                let allSessions = try await Task.detached(priority: .userInitiated) {
                     try CodexHistoryImporter().loadSessions(sourceDeviceID: sourceDeviceID)
                 }.value
+                let sessions = scope.filter(allSessions, referenceDate: Date())
 
                 guard !sessions.isEmpty else {
-                    transcriptImportState = .failure("No local Codex sessions were found in ~/.codex.")
+                    transcriptImportState = .failure("No local Codex sessions matched \(scope.title.lowercased()).")
                     return
                 }
 
@@ -580,6 +595,47 @@ private enum HistoryImportState: Equatable {
             true
         case .idle, .success, .failure:
             false
+        }
+    }
+}
+
+private enum TranscriptImportScope: String, CaseIterable, Identifiable {
+    case recent7Days
+    case recent30Days
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recent7Days:
+            "7 days"
+        case .recent30Days:
+            "30 days"
+        case .all:
+            "All"
+        }
+    }
+
+    var buttonTitle: String {
+        switch self {
+        case .recent7Days:
+            "Import Recent 7 Days"
+        case .recent30Days:
+            "Import Recent 30 Days"
+        case .all:
+            "Import All Full Transcripts"
+        }
+    }
+
+    func filter(_ sessions: [CodexHistorySession], referenceDate: Date) -> [CodexHistorySession] {
+        switch self {
+        case .recent7Days:
+            return sessions.filter { $0.updatedAt >= referenceDate.addingTimeInterval(-7 * 24 * 60 * 60) }
+        case .recent30Days:
+            return sessions.filter { $0.updatedAt >= referenceDate.addingTimeInterval(-30 * 24 * 60 * 60) }
+        case .all:
+            return sessions
         }
     }
 }

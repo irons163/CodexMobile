@@ -427,6 +427,7 @@ private struct HistorySessionDetailView: View {
     let newTask: (CodexHistorySession) -> Void
     @State private var isLoadingTranscript = false
     @State private var transcriptErrorMessage: String?
+    @State private var transcriptSearchText = ""
 
     var body: some View {
         ScrollView {
@@ -448,10 +449,31 @@ private struct HistorySessionDetailView: View {
         .task(id: session.id) {
             await loadTranscript()
         }
+        .onChange(of: session.id) { _, _ in
+            transcriptSearchText = ""
+        }
     }
 
     private var transcriptItems: [CodexHistoryTranscriptItem] {
         store.transcriptItems(for: session.id)
+    }
+
+    private var trimmedTranscriptSearchText: String {
+        transcriptSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredTranscriptItems: [CodexHistoryTranscriptItem] {
+        let query = trimmedTranscriptSearchText
+        guard !query.isEmpty else { return transcriptItems }
+        return transcriptItems.filter { item in
+            item.text.localizedCaseInsensitiveContains(query)
+                || item.role.title.localizedCaseInsensitiveContains(query)
+                || (item.phase?.localizedCaseInsensitiveContains(query) ?? false)
+        }
+    }
+
+    private var isFilteringTranscript: Bool {
+        !trimmedTranscriptSearchText.isEmpty
     }
 
     private var header: some View {
@@ -564,15 +586,61 @@ private struct HistorySessionDetailView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("\(transcriptItems.count) readable transcript items imported from this Mac session.")
+                Text(transcriptSummaryText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
-                ForEach(transcriptItems) { item in
-                    HistoryTranscriptBubble(item: item)
+                transcriptSearchField
+
+                if filteredTranscriptItems.isEmpty {
+                    ContentUnavailableView(
+                        "No transcript matches",
+                        systemImage: "magnifyingglass",
+                        description: Text("Try another keyword, command, role, or tool name.")
+                    )
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                } else {
+                    ForEach(filteredTranscriptItems) { item in
+                        HistoryTranscriptBubble(item: item)
+                    }
                 }
             }
         }
+    }
+
+    private var transcriptSummaryText: String {
+        if isFilteringTranscript {
+            "\(filteredTranscriptItems.count) of \(transcriptItems.count) transcript items match \"\(trimmedTranscriptSearchText)\"."
+        } else {
+            "\(transcriptItems.count) readable transcript items imported from this Mac session."
+        }
+    }
+
+    private var transcriptSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+
+            TextField("Search transcript", text: $transcriptSearchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            if !transcriptSearchText.isEmpty {
+                Button {
+                    transcriptSearchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear transcript search")
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var privacyCard: some View {
