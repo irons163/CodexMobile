@@ -8,9 +8,22 @@ struct MobileRootView: View {
     @State private var isCheckingMacCompanions = false
     @State private var composerWorkspaceAlias = "default"
     @State private var composerPrompt = ""
+    @AppStorage("Mobile.historyListFilter") private var historyListFilterRaw = HistoryListFilter.all.rawValue
 
     private var macCompanions: [CodexDevice] {
         store.devices.filter { $0.role == .macCompanion }
+    }
+
+    private var historyListFilter: HistoryListFilter {
+        HistoryListFilter(rawValue: historyListFilterRaw) ?? .all
+    }
+
+    private var filteredHistorySessions: [CodexHistorySession] {
+        historyListFilter.filter(store.historySessions)
+    }
+
+    private var fullTranscriptHistoryCount: Int {
+        store.historySessions.filter(\.hasImportedFullTranscript).count
     }
 
     private var selectedTask: CodexTask? {
@@ -31,7 +44,7 @@ struct MobileRootView: View {
         }
 
         if selectedSidebarItem == nil, store.tasks.isEmpty {
-            return store.historySessions.first
+            return filteredHistorySessions.first
         }
 
         return nil
@@ -57,6 +70,13 @@ struct MobileRootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             Task { await store.syncNow(includeHistory: false) }
+        }
+        .onChange(of: historyListFilterRaw) { _, _ in
+            guard case .history(let id) = selectedSidebarItem,
+                  !filteredHistorySessions.contains(where: { $0.id == id }) else {
+                return
+            }
+            selectedSidebarItem = nil
         }
         .overlay(alignment: .bottom) {
             if let message = store.lastErrorMessage {
@@ -109,14 +129,26 @@ struct MobileRootView: View {
                     EmptyHistoryCard()
                         .listCardRow()
                 } else {
-                    ForEach(store.historySessions) { session in
-                        HistorySessionRow(session: session)
-                            .tag(SidebarItem.history(session.id))
+                    HistoryFilterControl(
+                        selection: $historyListFilterRaw,
+                        totalCount: store.historySessions.count,
+                        fullCount: fullTranscriptHistoryCount
+                    )
+                    .listCardRow()
+
+                    if filteredHistorySessions.isEmpty {
+                        EmptyFilteredHistoryCard(filter: historyListFilter)
                             .listCardRow()
+                    } else {
+                        ForEach(filteredHistorySessions) { session in
+                            HistorySessionRow(session: session)
+                                .tag(SidebarItem.history(session.id))
+                                .listCardRow()
+                        }
                     }
                 }
             } header: {
-                SectionHeader(title: "Mac Codex History", count: store.historySessions.count)
+                SectionHeader(title: "Mac Codex History", count: filteredHistorySessions.count)
             }
 
             Section {
@@ -222,6 +254,40 @@ struct MobileRootView: View {
 private enum SidebarItem: Hashable {
     case task(CodexTask.ID)
     case history(CodexHistorySession.ID)
+}
+
+private enum HistoryListFilter: String, CaseIterable, Identifiable {
+    case all
+    case fullTranscript
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all:
+            "All"
+        case .fullTranscript:
+            "Full"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .all:
+            "Showing all imported Codex sessions."
+        case .fullTranscript:
+            "Showing only sessions with full transcript text."
+        }
+    }
+
+    func filter(_ sessions: [CodexHistorySession]) -> [CodexHistorySession] {
+        switch self {
+        case .all:
+            sessions
+        case .fullTranscript:
+            sessions.filter(\.hasImportedFullTranscript)
+        }
+    }
 }
 
 private struct DashboardHeroCard: View {
@@ -359,6 +425,53 @@ private struct EmptyHistoryCard: View {
             Text("Open the macOS companion and run Import Metadata to sync Codex session titles, workspaces, models, and timestamps through CloudKit.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+        }
+        .dashboardCard()
+    }
+}
+
+private struct HistoryFilterControl: View {
+    @Binding var selection: String
+    let totalCount: Int
+    let fullCount: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("History filter", selection: $selection) {
+                ForEach(HistoryListFilter.allCases) { filter in
+                    Text(filter.title).tag(filter.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                Label("\(totalCount) total", systemImage: "clock.arrow.circlepath")
+                Label("\(fullCount) full", systemImage: "text.bubble.fill")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+        }
+        .dashboardCard()
+    }
+}
+
+private struct EmptyFilteredHistoryCard: View {
+    let filter: HistoryListFilter
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("No matching history", systemImage: "line.3.horizontal.decrease.circle")
+                .font(.headline.weight(.bold))
+
+            Text(filter.description)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            if filter == .fullTranscript {
+                Text("Run Import Full Transcript or Import Recent on the Mac companion, then sync again.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .dashboardCard()
     }
