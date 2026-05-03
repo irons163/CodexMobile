@@ -146,7 +146,7 @@ struct MobileRootView: View {
                         if store.backendMode == .simulatorDemo {
                             await store.retryCloudKit()
                         } else {
-                            await store.syncNow(includeHistory: false)
+                            await store.syncNow(includeHistory: true)
                         }
                     }
                 } label: {
@@ -377,6 +377,10 @@ private struct HistorySessionRow: View {
 
                 Spacer(minLength: 8)
 
+                if session.hasImportedFullTranscript {
+                    FullTranscriptBadge(itemCount: session.fullTranscriptItemCount)
+                }
+
                 Text(session.model)
                     .font(.caption2.weight(.bold))
                     .textCase(.uppercase)
@@ -398,6 +402,22 @@ private struct HistorySessionRow: View {
             .foregroundStyle(.secondary)
         }
         .dashboardCard()
+    }
+}
+
+
+private struct FullTranscriptBadge: View {
+    let itemCount: Int
+
+    var body: some View {
+        Label(itemCount > 0 ? "Full" : "Full", systemImage: "text.bubble.fill")
+            .font(.caption2.weight(.bold))
+            .textCase(.uppercase)
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.indigo.opacity(0.12), in: Capsule())
+            .accessibilityLabel("Full transcript imported")
     }
 }
 
@@ -463,6 +483,9 @@ private struct HistorySessionDetailView: View {
                 HStack(spacing: 8) {
                     HistoryMetaPill(icon: "folder", text: session.workspaceDisplayName)
                     HistoryMetaPill(icon: "cpu", text: session.model)
+                    if session.hasImportedFullTranscript {
+                        HistoryMetaPill(icon: "text.bubble.fill", text: "\(session.fullTranscriptItemCount) items")
+                    }
                 }
 
                 Button {

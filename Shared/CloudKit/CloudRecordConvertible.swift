@@ -42,6 +42,20 @@ extension CKRecord {
         throw CloudRecordDecodeError.missingField(key)
     }
 
+    func optionalIntValue(_ key: String) -> Int? {
+        if let value = self[key] as? Int {
+            return value
+        }
+        if let value = self[key] as? Int64 {
+            return Int(value)
+        }
+        return nil
+    }
+
+    func optionalDateValue(_ key: String) -> Date? {
+        self[key] as? Date
+    }
+
     func stringListValue(_ key: String) -> [String] {
         self[key] as? [String] ?? []
     }
@@ -116,7 +130,10 @@ extension CodexHistorySession {
             model: record.optionalStringValue(CloudSchema.Field.model) ?? "unknown",
             createdAt: try record.dateValue(CloudSchema.Field.createdAt),
             updatedAt: try record.dateValue(CloudSchema.Field.updatedAt),
-            syncedAt: try record.dateValue(CloudSchema.Field.syncedAt)
+            syncedAt: try record.dateValue(CloudSchema.Field.syncedAt),
+            fullTranscriptItemCount: record.optionalIntValue(CloudSchema.Field.fullTranscriptItemCount) ?? 0,
+            fullTranscriptChunkCount: record.optionalIntValue(CloudSchema.Field.fullTranscriptChunkCount) ?? 0,
+            fullTranscriptSyncedAt: record.optionalDateValue(CloudSchema.Field.fullTranscriptSyncedAt)
         )
     }
 
@@ -136,6 +153,9 @@ extension CodexHistorySession {
         record[CloudSchema.Field.createdAt] = createdAt as CKRecordValue
         record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
         record[CloudSchema.Field.syncedAt] = syncedAt as CKRecordValue
+        record[CloudSchema.Field.fullTranscriptItemCount] = fullTranscriptItemCount as CKRecordValue
+        record[CloudSchema.Field.fullTranscriptChunkCount] = fullTranscriptChunkCount as CKRecordValue
+        record[CloudSchema.Field.fullTranscriptSyncedAt] = fullTranscriptSyncedAt as CKRecordValue?
     }
 }
 

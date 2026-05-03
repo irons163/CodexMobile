@@ -38,7 +38,10 @@ struct CodexHistoryImporter {
                 model: metadata.model,
                 createdAt: metadata.createdAt,
                 updatedAt: updatedAt,
-                syncedAt: syncedAt
+                syncedAt: syncedAt,
+                fullTranscriptItemCount: 0,
+                fullTranscriptChunkCount: 0,
+                fullTranscriptSyncedAt: nil
             )
 
             if let existing = sessionsByID[session.id], existing.updatedAt > session.updatedAt {

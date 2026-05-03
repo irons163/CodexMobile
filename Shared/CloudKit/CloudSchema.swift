@@ -46,5 +46,8 @@ enum CloudSchema {
         static let chunkIndex = "chunkIndex"
         static let itemCount = "itemCount"
         static let text = "text"
+        static let fullTranscriptItemCount = "fullTranscriptItemCount"
+        static let fullTranscriptChunkCount = "fullTranscriptChunkCount"
+        static let fullTranscriptSyncedAt = "fullTranscriptSyncedAt"
     }
 }

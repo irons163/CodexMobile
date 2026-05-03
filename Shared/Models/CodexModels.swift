@@ -117,6 +117,9 @@ struct CodexHistorySession: Identifiable, Hashable, Codable, Sendable {
     var createdAt: Date
     var updatedAt: Date
     var syncedAt: Date
+    var fullTranscriptItemCount: Int
+    var fullTranscriptChunkCount: Int
+    var fullTranscriptSyncedAt: Date?
 }
 
 enum CodexHistoryTranscriptRole: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -157,6 +160,13 @@ struct CodexHistoryTranscriptChunk: Identifiable, Hashable, Codable, Sendable {
 
     static func recordID(sessionID: String, chunkIndex: Int) -> String {
         "transcript-\(sessionID)-\(String(format: "%04d", chunkIndex))"
+    }
+}
+
+
+extension CodexHistorySession {
+    var hasImportedFullTranscript: Bool {
+        fullTranscriptItemCount > 0 || fullTranscriptChunkCount > 0 || fullTranscriptSyncedAt != nil
     }
 }
 

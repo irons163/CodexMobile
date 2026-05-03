@@ -224,16 +224,28 @@ final class CodexCloudStore {
         }
 
         if backendMode == .simulatorDemo {
-            mergeHistorySessions(sessions)
-            progress?(sessions.count, sessions.count)
+            let sessionsWithSummaries = preservingHistoryTranscriptSummaries(in: sessions, existingSessions: historySessions)
+            mergeHistorySessions(sessionsWithSummaries)
+            progress?(sessionsWithSummaries.count, sessionsWithSummaries.count)
             return
         }
 
+        let existingHistorySessionsForSummaries: [CodexHistorySession]
+        if historySessions.isEmpty {
+            existingHistorySessionsForSummaries = (try? await fetchHistorySessions()) ?? []
+        } else {
+            existingHistorySessionsForSummaries = historySessions
+        }
+        let sessionsWithSummaries = preservingHistoryTranscriptSummaries(
+            in: sessions,
+            existingSessions: existingHistorySessionsForSummaries
+        )
+
         let safeBatchSize = max(1, batchSize)
         var savedCount = 0
-        for startIndex in stride(from: sessions.startIndex, to: sessions.endIndex, by: safeBatchSize) {
-            let endIndex = min(startIndex + safeBatchSize, sessions.endIndex)
-            let batch = Array(sessions[startIndex..<endIndex])
+        for startIndex in stride(from: sessionsWithSummaries.startIndex, to: sessionsWithSummaries.endIndex, by: safeBatchSize) {
+            let endIndex = min(startIndex + safeBatchSize, sessionsWithSummaries.endIndex)
+            let batch = Array(sessionsWithSummaries[startIndex..<endIndex])
             let records = batch.map { $0.makeRecord() }
             let result = try await database.modifyRecords(
                 saving: records,
@@ -247,10 +259,10 @@ final class CodexCloudStore {
             }
 
             savedCount += batch.count
-            progress?(savedCount, sessions.count)
+            progress?(savedCount, sessionsWithSummaries.count)
         }
 
-        mergeHistorySessions(sessions)
+        mergeHistorySessions(sessionsWithSummaries)
         lastErrorMessage = nil
     }
 
@@ -332,6 +344,12 @@ final class CodexCloudStore {
         }
 
         mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+        try await updateHistoryTranscriptSummary(
+            sessionID: sessionID,
+            itemCount: chunks.reduce(0) { $0 + $1.itemCount },
+            chunkCount: chunks.count,
+            syncedAt: chunks.map(\.syncedAt).max() ?? Date()
+        )
         lastErrorMessage = nil
     }
 
@@ -543,6 +561,53 @@ final class CodexCloudStore {
             }
             return first.syncedAt > second.syncedAt
         }
+    }
+
+
+    private func preservingHistoryTranscriptSummaries(
+        in sessions: [CodexHistorySession],
+        existingSessions: [CodexHistorySession]
+    ) -> [CodexHistorySession] {
+        let existingByID = Dictionary(uniqueKeysWithValues: existingSessions.map { ($0.id, $0) })
+        return sessions.map { session in
+            guard session.fullTranscriptItemCount == 0,
+                  session.fullTranscriptChunkCount == 0,
+                  session.fullTranscriptSyncedAt == nil,
+                  let existing = existingByID[session.id],
+                  existing.hasImportedFullTranscript else {
+                return session
+            }
+
+            var preservedSession = session
+            preservedSession.fullTranscriptItemCount = existing.fullTranscriptItemCount
+            preservedSession.fullTranscriptChunkCount = existing.fullTranscriptChunkCount
+            preservedSession.fullTranscriptSyncedAt = existing.fullTranscriptSyncedAt
+            return preservedSession
+        }
+    }
+
+    private func updateHistoryTranscriptSummary(
+        sessionID: String,
+        itemCount: Int,
+        chunkCount: Int,
+        syncedAt: Date
+    ) async throws {
+        guard let index = historySessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        historySessions[index].fullTranscriptItemCount = itemCount
+        historySessions[index].fullTranscriptChunkCount = chunkCount
+        historySessions[index].fullTranscriptSyncedAt = syncedAt
+        let updatedSession = historySessions[index]
+        historySessions.sort { $0.updatedAt > $1.updatedAt }
+
+        guard backendMode == .cloudKit else { return }
+
+        let recordID = CKRecord.ID(recordName: sessionID, zoneID: CloudSchema.zoneID)
+        let record = try await database.record(for: recordID)
+        let applySummary: (CKRecord) -> Void = { record in
+            updatedSession.write(to: record)
+        }
+        applySummary(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applySummary)
     }
 
     private func approvalRecordID(for taskID: String) -> String {
