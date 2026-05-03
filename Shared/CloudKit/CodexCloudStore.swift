@@ -14,6 +14,34 @@ enum CodexCloudBackendMode: String {
     }
 }
 
+struct CodexCloudSyncReport: Equatable {
+    enum Outcome: Equatable {
+        case success
+        case failure(String)
+
+        var title: String {
+            switch self {
+            case .success:
+                "Success"
+            case .failure:
+                "Failed"
+            }
+        }
+    }
+
+    var operation: String
+    var completedAt: Date
+    var backendMode: CodexCloudBackendMode
+    var includeHistory: Bool
+    var deviceCount: Int
+    var taskCount: Int
+    var eventCount: Int
+    var approvalCount: Int
+    var historyCount: Int
+    var transcriptChunkCount: Int
+    var outcome: Outcome
+}
+
 enum CloudAccountAvailabilityError: Error, LocalizedError {
     case unavailable(CKAccountStatus)
 
@@ -96,6 +124,7 @@ final class CodexCloudStore {
     private(set) var lastErrorMessage: String?
     private(set) var backendMode: CodexCloudBackendMode = .cloudKit
     private(set) var statusMessage: String?
+    private(set) var lastSyncReport: CodexCloudSyncReport?
 
     let role: DeviceRole
     let currentDeviceID = DeviceIdentity.id
@@ -143,6 +172,7 @@ final class CodexCloudStore {
                 return
             }
             lastErrorMessage = error.localizedDescription
+            recordSyncFailure(operation: "Bootstrap", includeHistory: false, error: error)
         }
     }
 
@@ -168,6 +198,7 @@ final class CodexCloudStore {
         historySessions = try await fetchedHistory.sorted { $0.updatedAt > $1.updatedAt }
         lastErrorMessage = nil
         statusMessage = nil
+        recordSyncSuccess(operation: "Refresh", includeHistory: includeHistory)
     }
 
     private func beginSyncDisplay(timeout: Duration) {
@@ -196,6 +227,7 @@ final class CodexCloudStore {
                 return
             }
             lastErrorMessage = error.localizedDescription
+            recordSyncFailure(operation: "Refresh", includeHistory: includeHistory, error: error)
         }
     }
 
@@ -212,6 +244,7 @@ final class CodexCloudStore {
         approvals = []
         historySessions = []
         historyTranscriptChunks = []
+        lastSyncReport = nil
 
         await bootstrap()
     }
@@ -229,6 +262,7 @@ final class CodexCloudStore {
                 return
             }
             lastErrorMessage = error.localizedDescription
+            recordSyncFailure(operation: "Heartbeat", includeHistory: false, error: error)
         }
     }
 
@@ -313,6 +347,7 @@ final class CodexCloudStore {
 
         mergeHistorySessions(sessionsWithSummaries)
         lastErrorMessage = nil
+        recordSyncSuccess(operation: "History upload", includeHistory: true)
     }
 
 
@@ -400,6 +435,7 @@ final class CodexCloudStore {
             syncedAt: chunks.map(\.syncedAt).max() ?? Date()
         )
         lastErrorMessage = nil
+        recordSyncSuccess(operation: "Transcript upload", includeHistory: true)
     }
 
     func updateTaskStatus(taskID: String, status: CodexTaskStatus) async throws {
@@ -746,6 +782,7 @@ final class CodexCloudStore {
         lastErrorMessage = nil
         statusMessage = "\(reason) Using local demo mode."
         refreshSimulatorDemoDevices()
+        recordSyncSuccess(operation: "Simulator demo", includeHistory: false)
         return true
         #else
         return false
@@ -925,5 +962,63 @@ final class CodexCloudStore {
         }
 
         return output
+    }
+
+    private func recordSyncSuccess(operation: String, includeHistory: Bool) {
+        let report = makeSyncReport(
+            operation: operation,
+            includeHistory: includeHistory,
+            outcome: .success
+        )
+        lastSyncReport = report
+        logSyncReport(report)
+    }
+
+    private func recordSyncFailure(operation: String, includeHistory: Bool, error: Error) {
+        let report = makeSyncReport(
+            operation: operation,
+            includeHistory: includeHistory,
+            outcome: .failure(error.localizedDescription)
+        )
+        lastSyncReport = report
+        logSyncReport(report)
+    }
+
+    private func makeSyncReport(
+        operation: String,
+        includeHistory: Bool,
+        outcome: CodexCloudSyncReport.Outcome
+    ) -> CodexCloudSyncReport {
+        CodexCloudSyncReport(
+            operation: operation,
+            completedAt: Date(),
+            backendMode: backendMode,
+            includeHistory: includeHistory,
+            deviceCount: devices.count,
+            taskCount: tasks.count,
+            eventCount: events.count,
+            approvalCount: approvals.count,
+            historyCount: historySessions.count,
+            transcriptChunkCount: historyTranscriptChunks.count,
+            outcome: outcome
+        )
+    }
+
+    private func logSyncReport(_ report: CodexCloudSyncReport) {
+        #if DEBUG
+        let outcomeText: String
+        switch report.outcome {
+        case .success:
+            outcomeText = "success"
+        case .failure(let message):
+            outcomeText = "failure: \(message)"
+        }
+
+        print(
+            """
+            CodexCloudSyncReport operation=\(report.operation) outcome=\(outcomeText) backend=\(report.backendMode.title) includeHistory=\(report.includeHistory) devices=\(report.deviceCount) tasks=\(report.taskCount) events=\(report.eventCount) approvals=\(report.approvalCount) history=\(report.historyCount) transcriptChunks=\(report.transcriptChunkCount)
+            """
+        )
+        #endif
     }
 }

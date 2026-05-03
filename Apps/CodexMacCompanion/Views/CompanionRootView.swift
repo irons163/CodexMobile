@@ -77,6 +77,7 @@ struct CompanionRootView: View {
                     header
                     executorSettings
                     controls
+                    syncDiagnosticsPanel
                     historyImportPanel
                     taskTable
                 }
@@ -300,6 +301,17 @@ struct CompanionRootView: View {
             }
         }
         .companionPanel()
+    }
+
+    private var syncDiagnosticsPanel: some View {
+        CompanionSyncDiagnosticsPanel(
+            report: store.lastSyncReport,
+            statusMessage: store.statusMessage,
+            errorMessage: store.lastErrorMessage,
+            isSyncing: store.isSyncing
+        ) {
+            Task { await store.syncNow(includeHistory: true) }
+        }
     }
 
     private var historyImportPanel: some View {
@@ -811,6 +823,112 @@ private struct CompanionPill: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+            .background(CompanionTheme.pillBackground(colorScheme), in: Capsule())
+    }
+}
+
+private struct CompanionSyncDiagnosticsPanel: View {
+    let report: CodexCloudSyncReport?
+    let statusMessage: String?
+    let errorMessage: String?
+    let isSyncing: Bool
+    let sync: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Label("CloudKit Diagnostics", systemImage: statusIcon)
+                    .font(.headline)
+                    .foregroundStyle(statusTint)
+
+                Spacer()
+
+                Button {
+                    sync()
+                } label: {
+                    Label("Sync Now", systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                .disabled(isSyncing)
+            }
+
+            Text(primaryMessage)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                CompanionDiagnosticPill(icon: "desktopcomputer", text: "\(report?.deviceCount ?? 0) devices")
+                CompanionDiagnosticPill(icon: "terminal", text: "\(report?.taskCount ?? 0) tasks")
+                CompanionDiagnosticPill(icon: "clock.arrow.circlepath", text: "\(report?.historyCount ?? 0) history")
+                CompanionDiagnosticPill(icon: "text.bubble", text: "\(report?.transcriptChunkCount ?? 0) chunks")
+            }
+
+            if let report {
+                Text("Last \(report.operation.lowercased()) \(report.completedAt, style: .relative), \(report.includeHistory ? "included history" : "live records only").")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .companionPanel()
+    }
+
+    private var primaryMessage: String {
+        if isSyncing {
+            return statusMessage ?? "Refreshing CloudKit records..."
+        }
+        if let errorMessage {
+            return errorMessage
+        }
+        if let statusMessage {
+            return statusMessage
+        }
+        guard let report else {
+            return "No CloudKit sync report yet."
+        }
+        return "\(report.outcome.title) on \(report.backendMode.title)."
+    }
+
+    private var statusIcon: String {
+        if isSyncing {
+            return "arrow.triangle.2.circlepath"
+        }
+        guard let report else { return "icloud" }
+        switch report.outcome {
+        case .success:
+            return "checkmark.icloud"
+        case .failure:
+            return "exclamationmark.icloud"
+        }
+    }
+
+    private var statusTint: Color {
+        if isSyncing {
+            return .blue
+        }
+        guard let report else {
+            return .secondary
+        }
+        switch report.outcome {
+        case .success:
+            return .green
+        case .failure:
+            return .orange
+        }
+    }
+}
+
+private struct CompanionDiagnosticPill: View {
+    let icon: String
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
             .background(CompanionTheme.pillBackground(colorScheme), in: Capsule())
     }
 }

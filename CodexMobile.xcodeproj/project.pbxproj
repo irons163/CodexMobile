@@ -19,7 +19,7 @@
 		49959FA95E0E3C1C056C2783 /* CodexCloudStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */; };
 		4A9927042FA52AA00011B233 /* CodexHistoryImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */; };
 		630F62CC5BFAA24A489E2672 /* CloudRecordConvertible.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17FE8E1EE539A0BE821BAAD5 /* CloudRecordConvertible.swift */; };
-		845BE852A2C0A4F41AC713DB /* CodexMacHelper in Resources */ = {isa = PBXBuildFile; fileRef = 0E422FD7D90F24E160589E3E /* CodexMacHelper */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		845BE852A2C0A4F41AC713DB /* CodexMacHelper.app in Resources */ = {isa = PBXBuildFile; fileRef = 0E422FD7D90F24E160589E3E /* CodexMacHelper.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		91952D07CD54D27531420C26 /* CodexHelperClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */; };
 		9210ECF97C54F5DFA4F7DD00 /* CodexCloudStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */; };
 		A5D5B45C8BFD4A3B8D711002 /* MobileTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5D5B45C8BFD4A3B8D711001 /* MobileTheme.swift */; };
@@ -47,7 +47,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		0E422FD7D90F24E160589E3E /* CodexMacHelper */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = text; path = CodexMacHelper; sourceTree = BUILT_PRODUCTS_DIR; };
+		0E422FD7D90F24E160589E3E /* CodexMacHelper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CodexMacHelper.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		17FE8E1EE539A0BE821BAAD5 /* CloudRecordConvertible.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudRecordConvertible.swift; sourceTree = "<group>"; };
 		20889ED8902A8B8EE636DFFD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		33DF9437DCCAC5D0D92E1DEC /* CloudSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSchema.swift; sourceTree = "<group>"; };
@@ -108,7 +108,7 @@
 			isa = PBXGroup;
 			children = (
 				BB3DB97990B88383A57AD679 /* CodexMacCompanion.app */,
-				0E422FD7D90F24E160589E3E /* CodexMacHelper */,
+				0E422FD7D90F24E160589E3E /* CodexMacHelper.app */,
 				4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */,
 			);
 			name = Products;
@@ -220,8 +220,8 @@
 			packageProductDependencies = (
 			);
 			productName = CodexMacHelper;
-			productReference = 0E422FD7D90F24E160589E3E /* CodexMacHelper */;
-			productType = "com.apple.product-type.tool";
+			productReference = 0E422FD7D90F24E160589E3E /* CodexMacHelper.app */;
+			productType = "com.apple.product-type.application";
 		};
 		D9BA9B61FE2A2759E294FF2D /* CodexMobile */ = {
 			isa = PBXNativeTarget;
@@ -309,7 +309,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				845BE852A2C0A4F41AC713DB /* CodexMacHelper in Resources */,
+				845BE852A2C0A4F41AC713DB /* CodexMacHelper.app in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -324,15 +324,15 @@
 			);
 			inputFileListPaths = (
 			);
-			inputPaths = (
-				"$(SRCROOT)/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist",
-			);
+				inputPaths = (
+					"$(SRCROOT)/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist",
+				);
 			name = "Embed Codex Mac Helper";
 			outputFileListPaths = (
 			);
-			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(WRAPPER_NAME)/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist",
-			);
+				outputPaths = (
+					"$(TARGET_BUILD_DIR)/$(WRAPPER_NAME)/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist",
+				);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -euo pipefail\nAPP_BUNDLE=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}\"\nPLIST_SOURCE=\"${SRCROOT}/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist\"\nPLIST_DEST=\"${APP_BUNDLE}/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist\"\n\nmkdir -p \"$(dirname \"${PLIST_DEST}\")\"\ncp \"${PLIST_SOURCE}\" \"${PLIST_DEST}\"\n";
@@ -447,8 +447,8 @@
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
 				CODE_SIGN_ENTITLEMENTS = Apps/CodexMacHelper/CodexMacHelper.entitlements;
-				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				GENERATE_INFOPLIST_FILE = YES;
+					CREATE_INFOPLIST_SECTION_IN_BINARY = NO;
+					GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Apps/CodexMacHelper/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -614,8 +614,8 @@
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
 				CODE_SIGN_ENTITLEMENTS = Apps/CodexMacHelper/CodexMacHelper.entitlements;
-				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				GENERATE_INFOPLIST_FILE = YES;
+					CREATE_INFOPLIST_SECTION_IN_BINARY = NO;
+					GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Apps/CodexMacHelper/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

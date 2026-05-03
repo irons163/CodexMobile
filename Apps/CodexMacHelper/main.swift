@@ -297,10 +297,17 @@ private final class CodexHelperRunner {
 }
 
 private final class BackgroundCloudAgent {
+    private static let pollInterval: Duration = .seconds(10)
+    private static let heartbeatInterval: TimeInterval = 60
+
     private let runner: CodexHelperRunner
     private let container = CKContainer(identifier: BackgroundCloudSchema.containerIdentifier)
     private lazy var database = container.privateCloudDatabase
     private var isHandlingTaskIDs: Set<String> = []
+    private var didPrepareCloudKit = false
+    private var lastHeartbeatAt: Date?
+    private var cachedRecordsByType: [String: [CKRecord.ID: CKRecord]] = [:]
+    private var zoneChangeToken: CKServerChangeToken?
 
     init(runner: CodexHelperRunner) {
         self.runner = runner
@@ -309,7 +316,7 @@ private final class BackgroundCloudAgent {
     func run() async {
         while !Task.isCancelled {
             await tick()
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: Self.pollInterval)
         }
     }
 
@@ -320,8 +327,8 @@ private final class BackgroundCloudAgent {
                 throw BackgroundAgentError.invalidConfiguration
             }
 
-            try await prepareCloudKit()
-            try await upsertCurrentDevice(configuration)
+            try await prepareCloudKitIfNeeded()
+            try await heartbeatIfNeeded(configuration)
             let tasks = try await fetchTasks()
                 .filter { task in
                     task.targetDeviceID == configuration.deviceID && (task.status == "queued" || task.status == "needsApproval")
@@ -433,6 +440,22 @@ private final class BackgroundCloudAgent {
         _ = try? await database.save(subscription)
     }
 
+    private func prepareCloudKitIfNeeded() async throws {
+        guard !didPrepareCloudKit else { return }
+        try await prepareCloudKit()
+        didPrepareCloudKit = true
+    }
+
+    private func heartbeatIfNeeded(_ configuration: CodexBackgroundAgentConfiguration) async throws {
+        let now = Date()
+        if let lastHeartbeatAt, now.timeIntervalSince(lastHeartbeatAt) < Self.heartbeatInterval {
+            return
+        }
+
+        try await upsertCurrentDevice(configuration)
+        lastHeartbeatAt = now
+    }
+
     private func upsertCurrentDevice(_ configuration: CodexBackgroundAgentConfiguration) async throws {
         let recordID = CKRecord.ID(recordName: configuration.deviceID, zoneID: BackgroundCloudSchema.zoneID)
         let record = try await existingRecord(recordID: recordID, recordType: BackgroundCloudSchema.RecordType.device)
@@ -440,7 +463,7 @@ private final class BackgroundCloudAgent {
         record[BackgroundCloudSchema.Field.role] = "macCompanion" as CKRecordValue
         record[BackgroundCloudSchema.Field.lastSeenAt] = Date() as CKRecordValue
         record[BackgroundCloudSchema.Field.capabilities] = ["task.poll.background", "task.execute.dry-run", "task.execute.codex-cli", "event.write"] as CKRecordValue
-        _ = try await database.save(record)
+        cache(try await database.save(record))
     }
 
     private func createApprovalRequest(
@@ -463,7 +486,7 @@ private final class BackgroundCloudAgent {
             record[BackgroundCloudSchema.Field.sandboxMode] = configuration.sandboxMode as CKRecordValue
             record[BackgroundCloudSchema.Field.createdAt] = now as CKRecordValue
             record[BackgroundCloudSchema.Field.updatedAt] = now as CKRecordValue
-            _ = try await database.save(record)
+            cache(try await database.save(record))
             try await appendEvent(
                 taskID: task.id,
                 kind: "approvalRequest",
@@ -479,7 +502,7 @@ private final class BackgroundCloudAgent {
         let record = try await database.record(for: recordID)
         record[BackgroundCloudSchema.Field.status] = status as CKRecordValue
         record[BackgroundCloudSchema.Field.updatedAt] = Date() as CKRecordValue
-        _ = try await database.save(record)
+        cache(try await database.save(record))
         try await appendEvent(taskID: taskID, kind: "status", message: "Status changed to \(statusTitle(status)).")
     }
 
@@ -498,7 +521,9 @@ private final class BackgroundCloudAgent {
         record[BackgroundCloudSchema.Field.kind] = kind as CKRecordValue
         record[BackgroundCloudSchema.Field.message] = message as CKRecordValue
         record[BackgroundCloudSchema.Field.createdAt] = Date() as CKRecordValue
-        return try await database.save(record)
+        let savedRecord = try await database.save(record)
+        cache(savedRecord)
+        return savedRecord
     }
 
     private func approval(for taskID: String) async throws -> BackgroundApproval? {
@@ -523,31 +548,41 @@ private final class BackgroundCloudAgent {
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {
-        var output: [CKRecord] = []
-        var changeToken: CKServerChangeToken?
+        try await refreshRecordCache()
+        guard let records = cachedRecordsByType[recordType]?.values else { return [] }
+        return Array(records)
+    }
+
+    private func refreshRecordCache() async throws {
+        var nextChangeToken = zoneChangeToken
         var moreComing = true
 
         while moreComing {
             let page = try await database.recordZoneChanges(
                 inZoneWith: BackgroundCloudSchema.zoneID,
-                since: changeToken,
+                since: nextChangeToken,
                 desiredKeys: nil,
                 resultsLimit: 200
             )
 
-            output.append(contentsOf: page.modificationResultsByID.compactMap { result in
-                guard let modification = try? result.value.get(),
-                      modification.record.recordType == recordType else {
-                    return nil
-                }
-                return modification.record
-            })
+            for result in page.modificationResultsByID {
+                guard let modification = try? result.value.get() else { continue }
+                cache(modification.record)
+            }
 
-            changeToken = page.changeToken
+            for deletion in page.deletions {
+                cachedRecordsByType[deletion.recordType]?[deletion.recordID] = nil
+            }
+
+            nextChangeToken = page.changeToken
             moreComing = page.moreComing
         }
 
-        return output
+        zoneChangeToken = nextChangeToken
+    }
+
+    private func cache(_ record: CKRecord) {
+        cachedRecordsByType[record.recordType, default: [:]][record.recordID] = record
     }
 
     private func existingRecord(recordID: CKRecord.ID, recordType: String) async throws -> CKRecord {

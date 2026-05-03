@@ -99,6 +99,24 @@ struct MobileRootView: View {
                 .listCardRow()
             }
 
+            Section {
+                CloudSyncDiagnosticsCard(
+                    report: store.lastSyncReport,
+                    statusMessage: store.statusMessage,
+                    errorMessage: store.lastErrorMessage,
+                    isSyncing: store.isSyncing
+                ) {
+                    Task {
+                        if store.backendMode == .simulatorDemo {
+                            await store.retryCloudKit()
+                        } else {
+                            await store.syncNow(includeHistory: true)
+                        }
+                    }
+                }
+                .listCardRow()
+            }
+
             if store.backendMode == .simulatorDemo, let message = store.statusMessage {
                 Section {
                     ModeNoticeCard(message: message) {
@@ -369,6 +387,124 @@ private struct ModeNoticeCard: View {
             .buttonStyle(.bordered)
         }
         .dashboardCard()
+    }
+}
+
+private struct CloudSyncDiagnosticsCard: View {
+    let report: CodexCloudSyncReport?
+    let statusMessage: String?
+    let errorMessage: String?
+    let isSyncing: Bool
+    let sync: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    private let columns = [
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isSyncing ? "arrow.triangle.2.circlepath" : statusIcon)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(statusTint)
+                    .frame(width: 30, height: 30)
+                    .background(MobileTheme.tintFill(statusTint, colorScheme), in: Circle())
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CloudKit sync")
+                        .font(.headline.weight(.bold))
+                    Text(primaryMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+
+                Spacer(minLength: 8)
+
+                Button(action: sync) {
+                    Label("Sync", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isSyncing)
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                DiagnosticsPill(icon: "desktopcomputer", text: "\(report?.deviceCount ?? 0) devices")
+                DiagnosticsPill(icon: "terminal", text: "\(report?.taskCount ?? 0) tasks")
+                DiagnosticsPill(icon: "clock.arrow.circlepath", text: "\(report?.historyCount ?? 0) history")
+                DiagnosticsPill(icon: "waveform.path.ecg", text: "\(report?.eventCount ?? 0) events")
+                DiagnosticsPill(icon: "hand.raised", text: "\(report?.approvalCount ?? 0) approvals")
+                DiagnosticsPill(icon: "text.bubble", text: "\(report?.transcriptChunkCount ?? 0) chunks")
+            }
+
+            if let report {
+                Text("Last \(report.operation.lowercased()) \(report.completedAt, style: .relative), \(report.includeHistory ? "included history" : "live records only").")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .dashboardCard()
+    }
+
+    private var primaryMessage: String {
+        if isSyncing {
+            return statusMessage ?? "Refreshing CloudKit records..."
+        }
+        if let errorMessage {
+            return errorMessage
+        }
+        if let statusMessage {
+            return statusMessage
+        }
+        guard let report else {
+            return "No sync report yet."
+        }
+        return "\(report.outcome.title) on \(report.backendMode.title)."
+    }
+
+    private var statusIcon: String {
+        guard let report else { return "icloud" }
+        switch report.outcome {
+        case .success:
+            return "checkmark.icloud"
+        case .failure:
+            return "exclamationmark.icloud"
+        }
+    }
+
+    private var statusTint: Color {
+        if isSyncing {
+            return .blue
+        }
+        guard let report else {
+            return .secondary
+        }
+        switch report.outcome {
+        case .success:
+            return .green
+        case .failure:
+            return .orange
+        }
+    }
+}
+
+private struct DiagnosticsPill: View {
+    let icon: String
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
