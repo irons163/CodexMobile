@@ -14,6 +14,12 @@ enum CodexCloudBackendMode: String {
     }
 }
 
+private extension CodexTaskStatus {
+    var isCancellableBeforeExecution: Bool {
+        self == .queued || self == .needsApproval
+    }
+}
+
 struct CodexCloudSyncReport: Equatable {
     enum Outcome: Equatable {
         case success
@@ -60,6 +66,20 @@ enum CloudKitOperationTimeoutError: Error, LocalizedError {
         switch self {
         case .timedOut(let operation, let seconds):
             "\(operation) timed out after \(seconds) seconds."
+        }
+    }
+}
+
+enum TaskCancellationError: Error, LocalizedError {
+    case taskNotFound(String)
+    case notCancellable(CodexTaskStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .taskNotFound(let taskID):
+            "Task could not be cancelled because it was not found: \(taskID)"
+        case .notCancellable(let status):
+            "Task cannot be cancelled after it reaches \(status.title)."
         }
     }
 }
@@ -612,11 +632,16 @@ final class CodexCloudStore {
 
     func cancelTask(taskID: String) async {
         do {
-            if let pendingApproval = approval(for: taskID),
-               pendingApproval.status == .pending {
-                try await updateApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
+            if backendMode == .simulatorDemo {
+                try cancelSimulatorDemoTask(taskID: taskID)
+                return
             }
-            try await updateTaskStatus(taskID: taskID, status: .cancelled)
+
+            try await updateTaskStatusIfCancellable(taskID: taskID, status: .cancelled)
+
+            if let pendingApproval = approval(for: taskID), pendingApproval.status == .pending {
+                try? await updateApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
+            }
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -784,6 +809,50 @@ final class CodexCloudStore {
         }
     }
 
+    private func updateTaskStatusIfCancellable(taskID: String, status: CodexTaskStatus) async throws {
+        let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
+        let record = try await database.record(for: recordID)
+        let savedRecord = try await saveTaskStatusIfCancellable(record, status: status)
+
+        if let updatedTask = try? CodexTask(record: savedRecord),
+           let index = tasks.firstIndex(where: { $0.id == updatedTask.id }) {
+            tasks[index] = updatedTask
+            tasks.sort { $0.updatedAt > $1.updatedAt }
+        }
+
+        try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+        try await refreshAll(includeHistory: false)
+    }
+
+    private func saveTaskStatusIfCancellable(_ record: CKRecord, status: CodexTaskStatus) async throws -> CKRecord {
+        do {
+            try applyCancellableTaskStatus(status, to: record)
+            return try await database.save(record)
+        } catch {
+            guard let cloudError = error as? CKError,
+                  cloudError.code == .serverRecordChanged,
+                  let serverRecord = cloudError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord else {
+                throw error
+            }
+
+            try applyCancellableTaskStatus(status, to: serverRecord)
+            return try await database.save(serverRecord)
+        }
+    }
+
+    private func applyCancellableTaskStatus(_ status: CodexTaskStatus, to record: CKRecord) throws {
+        let currentStatusRaw = try record.stringValue(CloudSchema.Field.status)
+        guard let currentStatus = CodexTaskStatus(rawValue: currentStatusRaw) else {
+            throw CloudRecordDecodeError.invalidField(CloudSchema.Field.status)
+        }
+        guard currentStatus.isCancellableBeforeExecution else {
+            throw TaskCancellationError.notCancellable(currentStatus)
+        }
+
+        record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
+        record[CloudSchema.Field.updatedAt] = Date() as CKRecordValue
+    }
+
     private func activateSimulatorDemoIfNeeded(reason: String) -> Bool {
         #if targetEnvironment(simulator)
         guard role == .controller else { return false }
@@ -833,6 +902,21 @@ final class CodexCloudStore {
         tasks[index].status = status
         tasks[index].updatedAt = Date()
         _ = appendSimulatorDemoEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+    }
+
+    private func cancelSimulatorDemoTask(taskID: String) throws {
+        guard let task = tasks.first(where: { $0.id == taskID }) else {
+            throw TaskCancellationError.taskNotFound(taskID)
+        }
+        guard task.status.isCancellableBeforeExecution else {
+            throw TaskCancellationError.notCancellable(task.status)
+        }
+
+        updateSimulatorDemoTaskStatus(taskID: taskID, status: .cancelled)
+
+        if let pendingApproval = approval(for: taskID), pendingApproval.status == .pending {
+            updateSimulatorDemoApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
+        }
     }
 
     private func createSimulatorDemoApprovalRequest(
@@ -898,6 +982,7 @@ final class CodexCloudStore {
     private func simulateDemoExecution(taskID: String, workspaceAlias: String) {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
+            guard self?.taskStatus(taskID: taskID) == .queued else { return }
             self?.updateSimulatorDemoTaskStatus(taskID: taskID, status: .running)
             _ = self?.appendSimulatorDemoEvent(taskID: taskID, kind: .log, message: "Received prompt for workspace '\(workspaceAlias)'.")
             try? await Task.sleep(for: .seconds(1))
@@ -906,6 +991,10 @@ final class CodexCloudStore {
             _ = self?.appendSimulatorDemoEvent(taskID: taskID, kind: .log, message: "To use the real Mac companion relay, sign the simulator into iCloud or run the iOS app on a real device.")
             self?.updateSimulatorDemoTaskStatus(taskID: taskID, status: .done)
         }
+    }
+
+    private func taskStatus(taskID: String) -> CodexTaskStatus? {
+        tasks.first { $0.id == taskID }?.status
     }
 
     private func fetchDevices() async throws -> [CodexDevice] {
