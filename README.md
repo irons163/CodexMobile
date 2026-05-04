@@ -75,7 +75,13 @@ Use this checklist before calling a build usable outside the development loop.
 
 ## Local checks
 
-Run the helper boundary regression script after changing helper signing, XPC, sandbox, or allowlist behavior:
+Run the local validation script before committing product-facing changes:
+
+```sh
+./Scripts/validate-local.sh
+```
+
+Run the helper boundary regression script by itself after changing helper signing, XPC, sandbox, or allowlist behavior:
 
 ```sh
 ./Scripts/test-helper-boundary.sh
