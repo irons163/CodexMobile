@@ -2,6 +2,10 @@ import Foundation
 
 enum CodexHelperProtocol {
     static let schemaVersion = 1
+    static let allowedCodexPaths = [
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex"
+    ]
 }
 
 final class CodexTaskCancellationFlag: @unchecked Sendable {
@@ -58,6 +62,87 @@ struct CodexHelperExecutionRequest: Codable, Hashable {
     var sandboxMode: String
     var allowedWorkspaceRoots: [String]
     var timeoutSeconds: TimeInterval
+}
+
+enum CodexHelperValidationError: Error, LocalizedError {
+    case invalidSchemaVersion(Int)
+    case unsupportedSandbox(String)
+    case codexPathNotAllowed(String)
+    case codexNotExecutable(String)
+    case workspaceMissing(String)
+    case workspaceNotAllowed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidSchemaVersion(let version):
+            "Unsupported helper request schema version \(version)."
+        case .unsupportedSandbox(let sandbox):
+            "Unsupported sandbox mode '\(sandbox)'."
+        case .codexPathNotAllowed(let path):
+            "Codex path is not in the helper allowlist: \(path)."
+        case .codexNotExecutable(let path):
+            "Codex CLI is not executable at \(path)."
+        case .workspaceMissing(let path):
+            "Workspace folder does not exist at \(path)."
+        case .workspaceNotAllowed(let path):
+            "Workspace is not in the helper allowlist: \(path)."
+        }
+    }
+}
+
+extension CodexHelperExecutionRequest {
+    func validatedWorkspacePath(fileManager: FileManager = .default) throws -> String {
+        guard schemaVersion == CodexHelperProtocol.schemaVersion else {
+            throw CodexHelperValidationError.invalidSchemaVersion(schemaVersion)
+        }
+
+        guard sandboxMode == "read-only" || sandboxMode == "workspace-write" else {
+            throw CodexHelperValidationError.unsupportedSandbox(sandboxMode)
+        }
+
+        let requestedCodexPath = codexPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !requestedCodexPath.isEmpty else {
+            throw CodexHelperValidationError.codexPathNotAllowed("")
+        }
+
+        let canonicalCodexPath = URL(fileURLWithPath: requestedCodexPath).standardizedFileURL.path
+        guard CodexHelperProtocol.allowedCodexPaths.contains(canonicalCodexPath) else {
+            throw CodexHelperValidationError.codexPathNotAllowed(canonicalCodexPath)
+        }
+
+        guard fileManager.isExecutableFile(atPath: canonicalCodexPath) else {
+            throw CodexHelperValidationError.codexNotExecutable(canonicalCodexPath)
+        }
+
+        let workspace = try canonicalDirectoryPath(
+            workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines),
+            fileManager: fileManager
+        )
+        guard isWorkspace(workspace, allowedBy: allowedWorkspaceRoots, fileManager: fileManager) else {
+            throw CodexHelperValidationError.workspaceNotAllowed(workspace)
+        }
+        return workspace
+    }
+
+    private func canonicalDirectoryPath(_ path: String, fileManager: FileManager) throws -> String {
+        guard !path.isEmpty else {
+            throw CodexHelperValidationError.workspaceMissing(path)
+        }
+
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw CodexHelperValidationError.workspaceMissing(path)
+        }
+        return url.path
+    }
+
+    private func isWorkspace(_ workspace: String, allowedBy roots: [String], fileManager: FileManager) -> Bool {
+        roots.contains { root in
+            guard let canonicalRoot = try? canonicalDirectoryPath(root, fileManager: fileManager) else { return false }
+            return workspace == canonicalRoot || workspace.hasPrefix(canonicalRoot + "/")
+        }
+    }
 }
 
 enum CodexHelperEventKind: String, Codable {

@@ -81,18 +81,20 @@ final class CompanionAgent {
     private func requestApproval(for task: CodexTask) async {
         do {
             let configuration = configurationProvider()
+            try configuration.validateForApproval()
             let approval = try await store.createApprovalRequest(
                 taskID: task.id,
                 command: approvalCommand(for: task, configuration: configuration),
                 riskLevel: riskLevel(for: configuration),
                 executionMode: configuration.executionMode,
-                codexPath: configuration.codexPath,
-                workspaceRoot: configuration.workspaceRoot,
+                codexPath: configuration.normalizedCodexPath,
+                workspaceRoot: configuration.normalizedWorkspaceRoot,
                 sandboxMode: configuration.sandboxMode
             )
             await handle(task, approval: approval)
         } catch {
             _ = try? await store.appendEvent(taskID: task.id, kind: .error, message: "Approval request failed: \(error.localizedDescription)")
+            _ = try? await store.updateTaskStatus(taskID: task.id, status: .failed, onlyIfCurrent: [.queued])
         }
     }
 
@@ -101,7 +103,7 @@ final class CompanionAgent {
         case .dryRun:
             "Run the dry-run executor for workspace alias '\(task.workspaceAlias)'. No shell commands or file writes will be performed."
         case .codexCLI:
-            "Run `codex exec` at \(configuration.codexPath) in \(configuration.workspaceRoot) using \(configuration.sandboxMode.title) sandbox."
+            "Run `codex exec` at \(configuration.normalizedCodexPath) in \(configuration.normalizedWorkspaceRoot) using \(configuration.sandboxMode.title) sandbox."
         }
     }
 
@@ -144,7 +146,7 @@ final class CompanionAgent {
             }
 
             _ = try? await store.appendEvent(taskID: task.id, kind: .error, message: error.localizedDescription)
-            try? await store.updateTaskStatus(taskID: task.id, status: .failed, onlyIfCurrent: [.running])
+            _ = try? await store.updateTaskStatus(taskID: task.id, status: .failed, onlyIfCurrent: [.running])
         }
     }
 

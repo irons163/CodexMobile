@@ -12,6 +12,42 @@ struct CompanionExecutorConfiguration: Equatable {
     var sandboxMode: CodexCLISandboxMode = .readOnly
 }
 
+extension CompanionExecutorConfiguration {
+    var normalizedCodexPath: String {
+        let trimmedPath = codexPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmedPath)
+            .standardizedFileURL
+            .path
+    }
+
+    var normalizedWorkspaceRoot: String {
+        let trimmedPath = workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmedPath)
+            .standardizedFileURL
+            .path
+    }
+
+    func validateForApproval() throws {
+        guard executionMode == .codexCLI else { return }
+        _ = try helperRequest(taskID: "preflight", prompt: "", timeoutSeconds: 1).validatedWorkspacePath()
+    }
+
+    func helperRequest(taskID: String, prompt: String, timeoutSeconds: TimeInterval) -> CodexHelperExecutionRequest {
+        CodexHelperExecutionRequest(
+            schemaVersion: CodexHelperProtocol.schemaVersion,
+            taskID: taskID,
+            prompt: prompt,
+            codexPath: normalizedCodexPath,
+            workspaceRoot: normalizedWorkspaceRoot,
+            sandboxMode: sandboxMode.rawValue,
+            allowedWorkspaceRoots: [normalizedWorkspaceRoot],
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+}
+
 @MainActor
 struct DryRunCodexExecutor {
     func run(
@@ -45,16 +81,8 @@ struct CodexCLIExecutor {
         configuration: CompanionExecutorConfiguration,
         event: (String) async throws -> Void
     ) async throws {
-        let request = CodexHelperExecutionRequest(
-            schemaVersion: CodexHelperProtocol.schemaVersion,
-            taskID: task.id,
-            prompt: task.prompt,
-            codexPath: configuration.codexPath.trimmingCharacters(in: .whitespacesAndNewlines),
-            workspaceRoot: configuration.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines),
-            sandboxMode: configuration.sandboxMode.rawValue,
-            allowedWorkspaceRoots: [configuration.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)],
-            timeoutSeconds: 600
-        )
+        let request = configuration.helperRequest(taskID: task.id, prompt: task.prompt, timeoutSeconds: 600)
+        _ = try request.validatedWorkspacePath()
 
         try await event("Sending restricted helper request for '\(request.workspaceRoot)' with \(configuration.sandboxMode.title) sandbox.")
         let helperEvents = try await helperClient.execute(request)

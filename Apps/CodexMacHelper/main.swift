@@ -5,10 +5,6 @@ private let machServiceName = "com.phil.CodexMacHelper"
 private let allowedXPCClientBundleIdentifier = "com.phil.CodexMacCompanion"
 private let allowedXPCClientTeamIdentifier = "T6VV6T753H"
 private let allowedXPCClientRequirement = "identifier \"\(allowedXPCClientBundleIdentifier)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(allowedXPCClientTeamIdentifier)\""
-private let allowedCodexPaths = [
-    "/opt/homebrew/bin/codex",
-    "/usr/local/bin/codex"
-]
 private let codexExecutionPath = [
     "/opt/homebrew/bin",
     "/usr/local/bin",
@@ -56,12 +52,6 @@ private enum BackgroundCloudSchema {
 }
 
 private enum CodexMacHelperError: Error, LocalizedError {
-    case invalidSchemaVersion(Int)
-    case unsupportedSandbox(String)
-    case codexPathNotAllowed(String)
-    case codexNotExecutable(String)
-    case workspaceMissing(String)
-    case workspaceNotAllowed(String)
     case launchFailed(String)
     case timedOut(TimeInterval)
     case codexFailed(Int32)
@@ -69,18 +59,6 @@ private enum CodexMacHelperError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidSchemaVersion(let version):
-            "Unsupported helper request schema version \(version)."
-        case .unsupportedSandbox(let sandbox):
-            "Unsupported sandbox mode '\(sandbox)'."
-        case .codexPathNotAllowed(let path):
-            "Codex path is not in the helper allowlist: \(path)."
-        case .codexNotExecutable(let path):
-            "Codex CLI is not executable at \(path)."
-        case .workspaceMissing(let path):
-            "Workspace folder does not exist at \(path)."
-        case .workspaceNotAllowed(let path):
-            "Workspace is not in the helper allowlist: \(path)."
         case .launchFailed(let message):
             "Could not launch Codex CLI: \(message)"
         case .timedOut(let seconds):
@@ -316,45 +294,8 @@ private final class CodexHelperRunner {
         return Data((lines.joined(separator: "\n") + "\n").utf8)
     }
 
-    private func canonicalDirectoryPath(_ path: String) throws -> String {
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw CodexMacHelperError.workspaceMissing(path)
-        }
-        return url.path
-    }
-
-    private func isWorkspace(_ workspace: String, allowedBy roots: [String]) -> Bool {
-        roots.contains { root in
-            guard let canonicalRoot = try? canonicalDirectoryPath(root) else { return false }
-            return workspace == canonicalRoot || workspace.hasPrefix(canonicalRoot + "/")
-        }
-    }
-
     private func validate(_ request: CodexHelperExecutionRequest) throws -> String {
-        guard request.schemaVersion == CodexHelperProtocol.schemaVersion else {
-            throw CodexMacHelperError.invalidSchemaVersion(request.schemaVersion)
-        }
-
-        guard request.sandboxMode == "read-only" || request.sandboxMode == "workspace-write" else {
-            throw CodexMacHelperError.unsupportedSandbox(request.sandboxMode)
-        }
-
-        let codexPath = URL(fileURLWithPath: request.codexPath).standardizedFileURL.path
-        guard allowedCodexPaths.contains(codexPath) else {
-            throw CodexMacHelperError.codexPathNotAllowed(codexPath)
-        }
-
-        guard FileManager.default.isExecutableFile(atPath: codexPath) else {
-            throw CodexMacHelperError.codexNotExecutable(codexPath)
-        }
-
-        let workspace = try canonicalDirectoryPath(request.workspaceRoot)
-        guard isWorkspace(workspace, allowedBy: request.allowedWorkspaceRoots) else {
-            throw CodexMacHelperError.workspaceNotAllowed(workspace)
-        }
-        return workspace
+        try request.validatedWorkspacePath()
     }
 
     private func codexEnvironment() -> [String: String] {
@@ -438,6 +379,7 @@ private final class BackgroundCloudAgent {
             if let approval = try await approval(for: task.id) {
                 try await handle(task, approval: approval, configuration: configuration)
             } else {
+                try validateConfigurationForApproval(task: task, configuration: configuration)
                 let approval = try await createApprovalRequest(for: task, configuration: configuration)
                 try await handle(task, approval: approval, configuration: configuration)
             }
@@ -496,19 +438,8 @@ private final class BackgroundCloudAgent {
             return
         }
 
-        let workspaceRoot = approval.workspaceRoot.isEmpty ? configuration.workspaceRoot : approval.workspaceRoot
-        let codexPath = approval.codexPath.isEmpty ? configuration.codexPath : approval.codexPath
-        let sandboxMode = approval.sandboxMode.isEmpty ? configuration.sandboxMode : approval.sandboxMode
-        let request = CodexHelperExecutionRequest(
-            schemaVersion: CodexHelperProtocol.schemaVersion,
-            taskID: task.id,
-            prompt: task.prompt,
-            codexPath: codexPath,
-            workspaceRoot: workspaceRoot,
-            sandboxMode: sandboxMode,
-            allowedWorkspaceRoots: [workspaceRoot],
-            timeoutSeconds: 600
-        )
+        let request = helperRequest(for: task, approval: approval, configuration: configuration, timeoutSeconds: 600)
+        _ = try request.validatedWorkspacePath()
 
         let cancellationFlag = CodexTaskCancellationFlag()
         let cancellationWatcher = BackgroundTaskCancellationWatcher(taskID: task.id)
@@ -544,6 +475,57 @@ private final class BackgroundCloudAgent {
         }
 
         _ = try await updateTaskStatus(taskID: task.id, status: "done", onlyIfCurrent: ["running"])
+    }
+
+    private func validateConfigurationForApproval(
+        task: BackgroundTask,
+        configuration: CodexBackgroundAgentConfiguration
+    ) throws {
+        guard configuration.executionMode == "codexCLI" else { return }
+        let approval = BackgroundApproval(
+            id: "approval-\(task.id)",
+            taskID: task.id,
+            command: "",
+            riskLevel: "",
+            status: "pending",
+            executionMode: configuration.executionMode,
+            codexPath: configuration.codexPath,
+            workspaceRoot: configuration.workspaceRoot,
+            sandboxMode: configuration.sandboxMode,
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+        _ = try helperRequest(for: task, approval: approval, configuration: configuration, timeoutSeconds: 1)
+            .validatedWorkspacePath()
+    }
+
+    private func helperRequest(
+        for task: BackgroundTask,
+        approval: BackgroundApproval,
+        configuration: CodexBackgroundAgentConfiguration,
+        timeoutSeconds: TimeInterval
+    ) -> CodexHelperExecutionRequest {
+        let workspaceRoot = normalizedPath(approval.workspaceRoot.isEmpty ? configuration.workspaceRoot : approval.workspaceRoot)
+        let codexPath = normalizedPath(approval.codexPath.isEmpty ? configuration.codexPath : approval.codexPath)
+        let sandboxMode = approval.sandboxMode.isEmpty ? configuration.sandboxMode : approval.sandboxMode
+        return CodexHelperExecutionRequest(
+            schemaVersion: CodexHelperProtocol.schemaVersion,
+            taskID: task.id,
+            prompt: task.prompt,
+            codexPath: codexPath,
+            workspaceRoot: workspaceRoot,
+            sandboxMode: sandboxMode.trimmingCharacters(in: .whitespacesAndNewlines),
+            allowedWorkspaceRoots: [workspaceRoot],
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    private func normalizedPath(_ path: String) -> String {
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmedPath)
+            .standardizedFileURL
+            .path
     }
 
     private func prepareCloudKit() async throws {
