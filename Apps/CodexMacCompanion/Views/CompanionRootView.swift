@@ -46,6 +46,15 @@ struct CompanionRootView: View {
         TranscriptImportScope(rawValue: transcriptImportScopeRaw) ?? .recent7Days
     }
 
+    private var preflightChecks: [CompanionPreflightCheck] {
+        [
+            cloudKitPreflightCheck,
+            pollingPreflightCheck,
+            helperPreflightCheck,
+            backgroundConfigurationPreflightCheck
+        ] + executorPreflightChecks
+    }
+
     var body: some View {
         NavigationSplitView {
             List {
@@ -76,6 +85,7 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     header
                     executorSettings
+                    preflightPanel
                     controls
                     syncDiagnosticsPanel
                     historyImportPanel
@@ -301,6 +311,130 @@ struct CompanionRootView: View {
             }
         }
         .companionPanel()
+    }
+
+    private var preflightPanel: some View {
+        CompanionPreflightPanel(checks: preflightChecks) {
+            helperService.refresh()
+            writeBackgroundAgentConfiguration()
+            Task { await store.syncNow(includeHistory: false) }
+        }
+    }
+
+    private var cloudKitPreflightCheck: CompanionPreflightCheck {
+        if store.backendMode == .simulatorDemo {
+            return CompanionPreflightCheck(
+                id: "cloudkit",
+                title: "CloudKit",
+                detail: store.statusMessage ?? "Simulator demo backend is active.",
+                state: .warning
+            )
+        }
+
+        if let errorMessage = store.lastErrorMessage {
+            return CompanionPreflightCheck(id: "cloudkit", title: "CloudKit", detail: errorMessage, state: .failure)
+        }
+
+        guard let report = store.lastSyncReport else {
+            return CompanionPreflightCheck(id: "cloudkit", title: "CloudKit", detail: "No sync report yet.", state: .warning)
+        }
+
+        switch report.outcome {
+        case .success:
+            return CompanionPreflightCheck(
+                id: "cloudkit",
+                title: "CloudKit",
+                detail: "Last sync at \(report.completedAt.formatted(date: .omitted, time: .standard)).",
+                state: .success
+            )
+        case .failure(let message):
+            return CompanionPreflightCheck(id: "cloudkit", title: "CloudKit", detail: message, state: .failure)
+        }
+    }
+
+    private var pollingPreflightCheck: CompanionPreflightCheck {
+        if agent?.isRunning == true {
+            return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Active.", state: .success)
+        }
+        if helperService.statusText == "Enabled" {
+            return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Idle; background helper is enabled.", state: .success)
+        }
+        return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Idle.", state: .warning)
+    }
+
+    private var helperPreflightCheck: CompanionPreflightCheck {
+        switch helperService.statusText {
+        case "Enabled":
+            return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: "Enabled.", state: .success)
+        case "Requires Approval", "Bundled, Needs Register", "Not Registered":
+            return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: .warning)
+        default:
+            return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: .failure)
+        }
+    }
+
+    private var backgroundConfigurationPreflightCheck: CompanionPreflightCheck {
+        guard let backgroundAgentConfigMessage else {
+            return CompanionPreflightCheck(id: "background-config", title: "Background settings", detail: "No settings file status yet.", state: .warning)
+        }
+
+        let state: CompanionPreflightState = backgroundAgentConfigMessage.hasPrefix("Could not") ? .failure : .success
+        return CompanionPreflightCheck(id: "background-config", title: "Background settings", detail: backgroundAgentConfigMessage, state: state)
+    }
+
+    private var executorPreflightChecks: [CompanionPreflightCheck] {
+        guard executorConfiguration.executionMode == .codexCLI else {
+            return [
+                CompanionPreflightCheck(id: "executor", title: "Executor", detail: "Dry Run selected.", state: .success)
+            ]
+        }
+
+        return [
+            CompanionPreflightCheck(id: "executor", title: "Executor", detail: "Codex CLI selected.", state: .warning),
+            codexBinaryPreflightCheck,
+            workspacePreflightCheck,
+            sandboxPreflightCheck
+        ]
+    }
+
+    private var codexBinaryPreflightCheck: CompanionPreflightCheck {
+        let path = executorConfiguration.normalizedCodexPath
+        guard !path.isEmpty else {
+            return CompanionPreflightCheck(id: "codex-binary", title: "Codex binary", detail: "Path is empty.", state: .failure)
+        }
+
+        guard CodexHelperProtocol.allowedCodexPaths.contains(path) else {
+            return CompanionPreflightCheck(id: "codex-binary", title: "Codex binary", detail: "Not in helper allowlist: \(path)", state: .failure)
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: path) else {
+            return CompanionPreflightCheck(id: "codex-binary", title: "Codex binary", detail: "Not executable: \(path)", state: .failure)
+        }
+
+        return CompanionPreflightCheck(id: "codex-binary", title: "Codex binary", detail: path, state: .success)
+    }
+
+    private var workspacePreflightCheck: CompanionPreflightCheck {
+        let path = executorConfiguration.normalizedWorkspaceRoot
+        guard !path.isEmpty else {
+            return CompanionPreflightCheck(id: "workspace", title: "Workspace", detail: "Path is empty.", state: .failure)
+        }
+
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return CompanionPreflightCheck(id: "workspace", title: "Workspace", detail: "Folder not found: \(path)", state: .failure)
+        }
+
+        return CompanionPreflightCheck(id: "workspace", title: "Workspace", detail: path, state: .success)
+    }
+
+    private var sandboxPreflightCheck: CompanionPreflightCheck {
+        switch executorConfiguration.sandboxMode {
+        case .readOnly:
+            return CompanionPreflightCheck(id: "sandbox", title: "Sandbox", detail: executorConfiguration.sandboxMode.title, state: .success)
+        case .workspaceWrite:
+            return CompanionPreflightCheck(id: "sandbox", title: "Sandbox", detail: "Workspace write access.", state: .warning)
+        }
     }
 
     private var syncDiagnosticsPanel: some View {
@@ -824,6 +958,107 @@ private struct CompanionPill: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(CompanionTheme.pillBackground(colorScheme), in: Capsule())
+    }
+}
+
+private struct CompanionPreflightPanel: View {
+    let checks: [CompanionPreflightCheck]
+    let refresh: () -> Void
+
+    private var summaryState: CompanionPreflightState {
+        if checks.contains(where: { $0.state == .failure }) {
+            return .failure
+        }
+        if checks.contains(where: { $0.state == .warning }) {
+            return .warning
+        }
+        return .success
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Label("Preflight", systemImage: summaryState.icon)
+                    .font(.headline)
+                    .foregroundStyle(summaryState.tint)
+
+                Spacer()
+
+                Button {
+                    refresh()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(checks.indices, id: \.self) { index in
+                    preflightRow(checks[index])
+                    if index < checks.index(before: checks.endIndex) {
+                        Divider()
+                    }
+                }
+            }
+        }
+        .companionPanel()
+    }
+
+    private func preflightRow(_ check: CompanionPreflightCheck) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: check.state.icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(check.state.tint)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(check.title)
+                    .font(.caption.weight(.semibold))
+                Text(check.detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 12)
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+private struct CompanionPreflightCheck: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var detail: String
+    var state: CompanionPreflightState
+}
+
+private enum CompanionPreflightState: Equatable {
+    case success
+    case warning
+    case failure
+
+    var icon: String {
+        switch self {
+        case .success:
+            "checkmark.circle.fill"
+        case .warning:
+            "exclamationmark.triangle.fill"
+        case .failure:
+            "xmark.octagon.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .success:
+            .green
+        case .warning:
+            .orange
+        case .failure:
+            .red
+        }
     }
 }
 
