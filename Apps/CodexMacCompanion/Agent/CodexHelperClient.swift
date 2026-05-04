@@ -94,6 +94,41 @@ struct CodexHelperClient {
         return try decodeEvents(from: responseData)
     }
 
+    func cancelTask(_ taskID: String) async throws -> Bool {
+        try await withCheckedThrowingContinuation { continuation in
+            let connection = NSXPCConnection(machServiceName: machServiceName, options: [])
+            connection.remoteObjectInterface = NSXPCInterface(with: CodexMacHelperXPCProtocol.self)
+
+            var didResume = false
+            func resumeOnce(_ result: Result<Bool, Error>) {
+                guard !didResume else { return }
+                didResume = true
+                connection.invalidate()
+                continuation.resume(with: result)
+            }
+
+            connection.invalidationHandler = {
+                resumeOnce(.failure(CodexHelperClientError.connectionInvalidated))
+            }
+            connection.interruptionHandler = {
+                resumeOnce(.failure(CodexHelperClientError.connectionInterrupted))
+            }
+
+            connection.resume()
+
+            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ error in
+                resumeOnce(.failure(error))
+            }) as? CodexMacHelperXPCProtocol else {
+                resumeOnce(.failure(CodexHelperClientError.proxyUnavailable))
+                return
+            }
+
+            proxy.cancelTask(taskID) { didCancel in
+                resumeOnce(.success(didCancel))
+            }
+        }
+    }
+
     private func send(_ requestData: Data) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let connection = NSXPCConnection(machServiceName: machServiceName, options: [])

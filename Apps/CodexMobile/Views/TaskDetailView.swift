@@ -40,7 +40,7 @@ struct TaskDetailView: View {
                 cancelTask()
             }
         } message: {
-            Text("This marks the task cancelled before the Mac starts executor access.")
+            Text(cancelConfirmationMessage)
         }
     }
 
@@ -225,6 +225,13 @@ struct TaskDetailView: View {
             return "This task is \(task.status.title.lowercased()), so the pending approval is no longer actionable."
         }
         return "This approval was \(approval.status.title.lowercased())."
+    }
+
+    private var cancelConfirmationMessage: String {
+        if task.status == .running {
+            return "This asks the Mac helper to stop Codex and marks the task cancelled."
+        }
+        return "This marks the task cancelled before the Mac starts executor access."
     }
 }
 
@@ -446,7 +453,7 @@ private extension CodexApprovalStatus {
 
 private extension CodexTask {
     var isMobileCancellable: Bool {
-        status == .queued || status == .needsApproval
+        status == .queued || status == .needsApproval || status == .running
     }
 }
 

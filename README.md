@@ -70,7 +70,7 @@ Run the helper boundary regression script after changing helper signing, XPC, sa
 
 ## Next integration step
 
-Keep hardening the helper boundary for real-world use: add running-task cancellation and decide whether to keep the direct-download Mac companion unsandboxed or move to an app-group-scoped XPC design for App Store-style sandboxing.
+Keep hardening the helper boundary for real-world use: decide whether to keep the direct-download Mac companion unsandboxed or move to an app-group-scoped XPC design for App Store-style sandboxing.
 
 The current Codex CLI scaffold stores the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.
 
@@ -102,6 +102,8 @@ It intentionally rejects:
 The LaunchAgent starts with launchd's minimal environment, so the helper supplies a stable PATH that includes Homebrew locations before running `codex exec`.
 
 The companion can register/unregister the helper from the Codex CLI settings panel. Registration creates a user-level LaunchAgent/Login Item, so macOS may require approval in System Settings > General > Login Items. The companion sends approved CLI-mode tasks to the helper over XPC and records helper events back into the task timeline.
+
+Running tasks can be cancelled from the mobile controller. The foreground companion forwards Codex CLI cancellation to the helper over XPC, and the background LaunchAgent polls CloudKit so it can stop a process even when the companion UI is not active. Status changes use conditional CloudKit updates so a late completion does not overwrite a mobile cancellation.
 
 For the direct-download GitHub path, the Mac companion is intentionally unsandboxed so `SMAppService` can register the bundled LaunchAgent without app-group setup. The helper only accepts XPC clients signed as `com.phil.CodexMacCompanion` by team `T6VV6T753H`; an App Store-style build should move to app-group-scoped XPC with sandboxed components.
 

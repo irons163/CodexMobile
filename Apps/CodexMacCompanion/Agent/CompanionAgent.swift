@@ -61,7 +61,11 @@ final class CompanionAgent {
         case .pending:
             if task.status == .queued {
                 do {
-                    try await store.updateTaskStatus(taskID: task.id, status: .needsApproval)
+                    _ = try await store.updateTaskStatus(
+                        taskID: task.id,
+                        status: .needsApproval,
+                        onlyIfCurrent: [.queued]
+                    )
                 } catch {
                     _ = try? await store.appendEvent(taskID: task.id, kind: .error, message: "Could not mark task as awaiting approval: \(error.localizedDescription)")
                 }
@@ -112,25 +116,47 @@ final class CompanionAgent {
 
     private func run(_ task: CodexTask, approval: CodexApproval) async {
         do {
-            try await store.updateTaskStatus(taskID: task.id, status: .running)
+            let didStart = try await store.updateTaskStatus(
+                taskID: task.id,
+                status: .running,
+                onlyIfCurrent: [.queued, .needsApproval]
+            )
+            guard didStart else { return }
+
+            let cancellationFlag = CodexTaskCancellationFlag()
+            let cancellationMonitor = startCancellationMonitor(
+                taskID: task.id,
+                approval: approval,
+                cancellationFlag: cancellationFlag
+            )
+            defer { cancellationMonitor.cancel() }
+
             try await runApprovedExecutor(task: task, approval: approval) { message in
                 try await store.appendEvent(taskID: task.id, kind: .log, message: message)
+            } shouldCancel: {
+                cancellationFlag.isCancelled
             }
-            try await store.updateTaskStatus(taskID: task.id, status: .done)
+            _ = try await store.updateTaskStatus(taskID: task.id, status: .done, onlyIfCurrent: [.running])
         } catch {
+            if (try? await store.latestTaskStatus(taskID: task.id)) == .cancelled {
+                _ = try? await store.appendEvent(taskID: task.id, kind: .status, message: "Mac companion stopped executor access after mobile cancellation.")
+                return
+            }
+
             _ = try? await store.appendEvent(taskID: task.id, kind: .error, message: error.localizedDescription)
-            try? await store.updateTaskStatus(taskID: task.id, status: .failed)
+            try? await store.updateTaskStatus(taskID: task.id, status: .failed, onlyIfCurrent: [.running])
         }
     }
 
     private func runApprovedExecutor(
         task: CodexTask,
         approval: CodexApproval,
-        event: (String) async throws -> Void
+        event: (String) async throws -> Void,
+        shouldCancel: () async -> Bool
     ) async throws {
         switch approval.executionMode {
         case .dryRun:
-            try await dryRunExecutor.run(task: task, event: event)
+            try await dryRunExecutor.run(task: task, shouldCancel: shouldCancel, event: event)
         case .codexCLI:
             let configuration = CompanionExecutorConfiguration(
                 executionMode: .codexCLI,
@@ -142,10 +168,47 @@ final class CompanionAgent {
         }
     }
 
+    private func startCancellationMonitor(
+        taskID: String,
+        approval: CodexApproval,
+        cancellationFlag: CodexTaskCancellationFlag
+    ) -> Task<Void, Never> {
+        Task { @MainActor in
+            while !Task.isCancelled && !cancellationFlag.isCancelled {
+                do {
+                    let status = try await store.latestTaskStatus(taskID: taskID)
+                    if status == .cancelled {
+                        if approval.executionMode == .codexCLI {
+                            let didCancel = (try? await cliExecutor.cancel(taskID: taskID)) ?? false
+                            if didCancel {
+                                cancellationFlag.cancel()
+                                _ = try? await store.appendEvent(taskID: taskID, kind: .status, message: "Cancellation sent to Mac helper.")
+                                return
+                            }
+                        } else {
+                            cancellationFlag.cancel()
+                            return
+                        }
+                    } else if status != .running {
+                        return
+                    }
+                } catch {
+                    _ = try? await store.appendEvent(taskID: taskID, kind: .error, message: "Cancellation monitor failed: \(error.localizedDescription)")
+                }
+
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
     private func cancel(_ task: CodexTask) async {
         do {
             try await store.appendEvent(taskID: task.id, kind: .status, message: "Approval was rejected on the mobile controller.")
-            try await store.updateTaskStatus(taskID: task.id, status: .cancelled)
+            _ = try await store.updateTaskStatus(
+                taskID: task.id,
+                status: .cancelled,
+                onlyIfCurrent: [.queued, .needsApproval]
+            )
         } catch {
             _ = try? await store.appendEvent(taskID: task.id, kind: .error, message: error.localizedDescription)
         }

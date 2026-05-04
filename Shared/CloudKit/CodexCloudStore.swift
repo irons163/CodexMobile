@@ -15,8 +15,8 @@ enum CodexCloudBackendMode: String {
 }
 
 private extension CodexTaskStatus {
-    var isCancellableBeforeExecution: Bool {
-        self == .queued || self == .needsApproval
+    var isCancellableFromMobile: Bool {
+        self == .queued || self == .needsApproval || self == .running
     }
 }
 
@@ -456,22 +456,52 @@ final class CodexCloudStore {
     }
 
     func updateTaskStatus(taskID: String, status: CodexTaskStatus) async throws {
+        _ = try await updateTaskStatusInternal(taskID: taskID, status: status, onlyIfCurrent: nil)
+    }
+
+    @discardableResult
+    func updateTaskStatus(
+        taskID: String,
+        status: CodexTaskStatus,
+        onlyIfCurrent currentStatuses: Set<CodexTaskStatus>
+    ) async throws -> Bool {
+        try await updateTaskStatusInternal(taskID: taskID, status: status, onlyIfCurrent: currentStatuses)
+    }
+
+    @discardableResult
+    private func updateTaskStatusInternal(
+        taskID: String,
+        status: CodexTaskStatus,
+        onlyIfCurrent currentStatuses: Set<CodexTaskStatus>?
+    ) async throws -> Bool {
         if backendMode == .simulatorDemo {
+            if let currentStatuses {
+                guard let currentStatus = taskStatus(taskID: taskID),
+                      currentStatuses.contains(currentStatus) else {
+                    return false
+                }
+            }
+
             updateSimulatorDemoTaskStatus(taskID: taskID, status: status)
-            return
+            return true
         }
 
         let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
         let record = try await database.record(for: recordID)
         let updatedAt = Date()
-        let applyStatus: (CKRecord) -> Void = { record in
-            record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
-            record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        guard try await saveTaskStatus(
+            record,
+            status: status,
+            updatedAt: updatedAt,
+            onlyIfCurrent: currentStatuses
+        ) != nil else {
+            try await refreshAll(includeHistory: false)
+            return false
         }
-        applyStatus(record)
-        _ = try await saveRecordHandlingServerChange(record, applying: applyStatus)
+
         try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
         try await refreshAll(includeHistory: false)
+        return true
     }
 
     @discardableResult
@@ -519,6 +549,25 @@ final class CodexCloudStore {
         tasks
             .filter { $0.targetDeviceID == currentDeviceID && $0.status == .queued }
             .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    func latestTaskStatus(taskID: String) async throws -> CodexTaskStatus? {
+        if backendMode == .simulatorDemo {
+            return taskStatus(taskID: taskID)
+        }
+
+        let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
+        do {
+            let record = try await database.record(for: recordID)
+            let task = try CodexTask(record: record)
+            upsertLocalTask(task)
+            return task.status
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return nil
+            }
+            throw error
+        }
     }
 
     @discardableResult
@@ -578,7 +627,7 @@ final class CodexCloudStore {
         if approval.status == .pending,
            let task = tasks.first(where: { $0.id == taskID }),
            task.status == .queued {
-            try await updateTaskStatus(taskID: taskID, status: .needsApproval)
+            _ = try await updateTaskStatus(taskID: taskID, status: .needsApproval, onlyIfCurrent: [.queued])
         }
 
         if approval.status == .pending,
@@ -654,6 +703,15 @@ final class CodexCloudStore {
             approvals.append(approval)
         }
         approvals.sort { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func upsertLocalTask(_ task: CodexTask) {
+        if let index = tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks[index] = task
+        } else {
+            tasks.append(task)
+        }
+        tasks.sort { $0.updatedAt > $1.updatedAt }
     }
 
     private func mergeHistorySessions(_ sessions: [CodexHistorySession]) {
@@ -809,6 +867,52 @@ final class CodexCloudStore {
         }
     }
 
+    private func saveTaskStatus(
+        _ record: CKRecord,
+        status: CodexTaskStatus,
+        updatedAt: Date,
+        onlyIfCurrent currentStatuses: Set<CodexTaskStatus>?
+    ) async throws -> CKRecord? {
+        do {
+            guard try applyTaskStatus(status, updatedAt: updatedAt, to: record, onlyIfCurrent: currentStatuses) else {
+                return nil
+            }
+            return try await database.save(record)
+        } catch {
+            guard let cloudError = error as? CKError,
+                  cloudError.code == .serverRecordChanged,
+                  let serverRecord = cloudError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord else {
+                throw error
+            }
+
+            guard try applyTaskStatus(status, updatedAt: updatedAt, to: serverRecord, onlyIfCurrent: currentStatuses) else {
+                return nil
+            }
+            return try await database.save(serverRecord)
+        }
+    }
+
+    private func applyTaskStatus(
+        _ status: CodexTaskStatus,
+        updatedAt: Date,
+        to record: CKRecord,
+        onlyIfCurrent currentStatuses: Set<CodexTaskStatus>?
+    ) throws -> Bool {
+        if let currentStatuses {
+            let currentStatusRaw = try record.stringValue(CloudSchema.Field.status)
+            guard let currentStatus = CodexTaskStatus(rawValue: currentStatusRaw) else {
+                throw CloudRecordDecodeError.invalidField(CloudSchema.Field.status)
+            }
+            guard currentStatuses.contains(currentStatus) else {
+                return false
+            }
+        }
+
+        record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
+        record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        return true
+    }
+
     private func updateTaskStatusIfCancellable(taskID: String, status: CodexTaskStatus) async throws {
         let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
         let record = try await database.record(for: recordID)
@@ -845,7 +949,7 @@ final class CodexCloudStore {
         guard let currentStatus = CodexTaskStatus(rawValue: currentStatusRaw) else {
             throw CloudRecordDecodeError.invalidField(CloudSchema.Field.status)
         }
-        guard currentStatus.isCancellableBeforeExecution else {
+        guard currentStatus.isCancellableFromMobile else {
             throw TaskCancellationError.notCancellable(currentStatus)
         }
 
@@ -908,7 +1012,7 @@ final class CodexCloudStore {
         guard let task = tasks.first(where: { $0.id == taskID }) else {
             throw TaskCancellationError.taskNotFound(taskID)
         }
-        guard task.status.isCancellableBeforeExecution else {
+        guard task.status.isCancellableFromMobile else {
             throw TaskCancellationError.notCancellable(task.status)
         }
 
@@ -947,7 +1051,9 @@ final class CodexCloudStore {
             updatedAt: now
         )
         approvals.insert(approval, at: 0)
-        updateSimulatorDemoTaskStatus(taskID: taskID, status: .needsApproval)
+        if taskStatus(taskID: taskID) == .queued {
+            updateSimulatorDemoTaskStatus(taskID: taskID, status: .needsApproval)
+        }
         _ = appendSimulatorDemoEvent(taskID: taskID, kind: .approvalRequest, message: "Simulator approval requested: \(command)")
         return approval
     }
@@ -986,10 +1092,14 @@ final class CodexCloudStore {
             self?.updateSimulatorDemoTaskStatus(taskID: taskID, status: .running)
             _ = self?.appendSimulatorDemoEvent(taskID: taskID, kind: .log, message: "Received prompt for workspace '\(workspaceAlias)'.")
             try? await Task.sleep(for: .seconds(1))
+            guard self?.taskStatus(taskID: taskID) == .running else { return }
             _ = self?.appendSimulatorDemoEvent(taskID: taskID, kind: .log, message: "Simulator demo mode is active. No Mac shell commands or file writes were performed.")
             try? await Task.sleep(for: .seconds(1))
+            guard self?.taskStatus(taskID: taskID) == .running else { return }
             _ = self?.appendSimulatorDemoEvent(taskID: taskID, kind: .log, message: "To use the real Mac companion relay, sign the simulator into iCloud or run the iOS app on a real device.")
-            self?.updateSimulatorDemoTaskStatus(taskID: taskID, status: .done)
+            if self?.taskStatus(taskID: taskID) == .running {
+                self?.updateSimulatorDemoTaskStatus(taskID: taskID, status: .done)
+            }
         }
     }
 

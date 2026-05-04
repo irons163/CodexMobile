@@ -65,6 +65,7 @@ private enum CodexMacHelperError: Error, LocalizedError {
     case launchFailed(String)
     case timedOut(TimeInterval)
     case codexFailed(Int32)
+    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -86,6 +87,8 @@ private enum CodexMacHelperError: Error, LocalizedError {
             "Codex CLI timed out after \(Int(seconds)) seconds."
         case .codexFailed(let status):
             "Codex CLI exited with status \(status)."
+        case .cancelled:
+            "Codex CLI was cancelled."
         }
     }
 }
@@ -128,8 +131,34 @@ private struct BackgroundApproval {
     var updatedAt: Date
 }
 
+private final class BackgroundTaskCancellationWatcher: @unchecked Sendable {
+    private let taskID: String
+    private let database: CKDatabase
+
+    init(taskID: String) {
+        self.taskID = taskID
+        self.database = CKContainer(identifier: BackgroundCloudSchema.containerIdentifier).privateCloudDatabase
+    }
+
+    func currentStatus() async throws -> String? {
+        let recordID = CKRecord.ID(recordName: taskID, zoneID: BackgroundCloudSchema.zoneID)
+        do {
+            let record = try await database.record(for: recordID)
+            return try record.stringValue(BackgroundCloudSchema.Field.status)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return nil
+            }
+            throw error
+        }
+    }
+}
+
 private final class CodexHelperRunner {
     private let encoder: JSONEncoder
+    private let processLock = NSLock()
+    private var runningProcesses: [String: Process] = [:]
+    private var cancelledTaskIDs: Set<String> = []
 
     init() {
         self.encoder = JSONEncoder()
@@ -149,7 +178,10 @@ private final class CodexHelperRunner {
         return encodeEvents(run(request: request))
     }
 
-    func run(request: CodexHelperExecutionRequest) -> [CodexHelperEvent] {
+    func run(
+        request: CodexHelperExecutionRequest,
+        shouldCancel: () -> Bool = { false }
+    ) -> [CodexHelperEvent] {
         var events: [CodexHelperEvent] = []
 
         do {
@@ -182,9 +214,21 @@ private final class CodexHelperRunner {
                 throw CodexMacHelperError.launchFailed(error.localizedDescription)
             }
 
+            register(process, taskID: request.taskID)
+            defer { unregisterProcess(taskID: request.taskID) }
+
             let deadline = Date().addingTimeInterval(max(1, request.timeoutSeconds))
             while process.isRunning && Date() < deadline {
+                if shouldCancel() || isCancellationRequested(taskID: request.taskID) {
+                    markCancellationRequested(taskID: request.taskID)
+                    process.terminate()
+                    break
+                }
                 Thread.sleep(forTimeInterval: 0.2)
+            }
+
+            if isCancellationRequested(taskID: request.taskID) {
+                throw CodexMacHelperError.cancelled
             }
 
             if process.isRunning {
@@ -223,6 +267,45 @@ private final class CodexHelperRunner {
         }
 
         return events
+    }
+
+    func cancel(taskID: String) -> Bool {
+        processLock.lock()
+        let process = runningProcesses[taskID]
+        if process?.isRunning == true {
+            cancelledTaskIDs.insert(taskID)
+        }
+        processLock.unlock()
+
+        guard process?.isRunning == true else { return false }
+        process?.terminate()
+        return true
+    }
+
+    private func register(_ process: Process, taskID: String) {
+        processLock.lock()
+        cancelledTaskIDs.remove(taskID)
+        runningProcesses[taskID] = process
+        processLock.unlock()
+    }
+
+    private func unregisterProcess(taskID: String) {
+        processLock.lock()
+        runningProcesses[taskID] = nil
+        cancelledTaskIDs.remove(taskID)
+        processLock.unlock()
+    }
+
+    private func markCancellationRequested(taskID: String) {
+        processLock.lock()
+        cancelledTaskIDs.insert(taskID)
+        processLock.unlock()
+    }
+
+    private func isCancellationRequested(taskID: String) -> Bool {
+        processLock.lock()
+        defer { processLock.unlock() }
+        return cancelledTaskIDs.contains(taskID)
     }
 
     private func encodeEvents(_ events: [CodexHelperEvent]) -> Data {
@@ -361,7 +444,11 @@ private final class BackgroundCloudAgent {
         } catch {
             do {
                 _ = try await appendEvent(taskID: task.id, kind: "error", message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                try await updateTaskStatus(taskID: task.id, status: "failed")
+                _ = try await updateTaskStatus(
+                    taskID: task.id,
+                    status: "failed",
+                    onlyIfCurrent: ["queued", "needsApproval", "running"]
+                )
             } catch {
                 return
             }
@@ -376,13 +463,13 @@ private final class BackgroundCloudAgent {
         switch approval.status {
         case "pending":
             if task.status == "queued" {
-                try await updateTaskStatus(taskID: task.id, status: "needsApproval")
+                _ = try await updateTaskStatus(taskID: task.id, status: "needsApproval", onlyIfCurrent: ["queued"])
             }
         case "approved":
             try await run(task, approval: approval, configuration: configuration)
         case "rejected":
             try await appendEvent(taskID: task.id, kind: "status", message: "Approval was rejected on the mobile controller.")
-            try await updateTaskStatus(taskID: task.id, status: "cancelled")
+            _ = try await updateTaskStatus(taskID: task.id, status: "cancelled", onlyIfCurrent: ["queued", "needsApproval"])
         default:
             break
         }
@@ -393,13 +480,19 @@ private final class BackgroundCloudAgent {
         approval: BackgroundApproval,
         configuration: CodexBackgroundAgentConfiguration
     ) async throws {
-        try await updateTaskStatus(taskID: task.id, status: "running")
+        let didStart = try await updateTaskStatus(
+            taskID: task.id,
+            status: "running",
+            onlyIfCurrent: ["queued", "needsApproval"]
+        )
+        guard didStart else { return }
 
         if approval.executionMode == "dryRun" {
             try await appendEvent(taskID: task.id, kind: "log", message: "Background helper received prompt for workspace '\(task.workspaceAlias)'.")
             try await Task.sleep(for: .seconds(1))
+            guard try await liveTaskStatus(taskID: task.id) == "running" else { return }
             try await appendEvent(taskID: task.id, kind: "log", message: "Dry-run executor is active in the LaunchAgent. No shell commands or file writes were performed.")
-            try await updateTaskStatus(taskID: task.id, status: "done")
+            _ = try await updateTaskStatus(taskID: task.id, status: "done", onlyIfCurrent: ["running"])
             return
         }
 
@@ -417,18 +510,40 @@ private final class BackgroundCloudAgent {
             timeoutSeconds: 600
         )
 
-        for helperEvent in runner.run(request: request) {
+        let cancellationFlag = CodexTaskCancellationFlag()
+        let cancellationWatcher = BackgroundTaskCancellationWatcher(taskID: task.id)
+        let taskID = task.id
+        let cancellationMonitor = Task {
+            while !Task.isCancelled && !cancellationFlag.isCancelled {
+                do {
+                    if try await cancellationWatcher.currentStatus() == "cancelled" {
+                        cancellationFlag.cancel()
+                        return
+                    }
+                } catch {
+                    NSLog("CodexMacHelper cancellation poll failed for %@: %@", taskID, error.localizedDescription)
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        defer { cancellationMonitor.cancel() }
+
+        for helperEvent in runner.run(request: request, shouldCancel: { cancellationFlag.isCancelled }) {
             switch helperEvent.kind {
             case .started, .output, .finished:
                 try await appendEvent(taskID: task.id, kind: "log", message: helperEvent.message)
             case .error:
-                try await appendEvent(taskID: task.id, kind: "error", message: helperEvent.message)
-                try await updateTaskStatus(taskID: task.id, status: "failed")
+                if try await liveTaskStatus(taskID: task.id) == "cancelled" {
+                    try await appendEvent(taskID: task.id, kind: "status", message: "Background helper stopped Codex after mobile cancellation.")
+                } else {
+                    try await appendEvent(taskID: task.id, kind: "error", message: helperEvent.message)
+                    _ = try await updateTaskStatus(taskID: task.id, status: "failed", onlyIfCurrent: ["running"])
+                }
                 return
             }
         }
 
-        try await updateTaskStatus(taskID: task.id, status: "done")
+        _ = try await updateTaskStatus(taskID: task.id, status: "done", onlyIfCurrent: ["running"])
     }
 
     private func prepareCloudKit() async throws {
@@ -500,13 +615,81 @@ private final class BackgroundCloudAgent {
         return try BackgroundApproval(record: record)
     }
 
-    private func updateTaskStatus(taskID: String, status: String) async throws {
+    @discardableResult
+    private func updateTaskStatus(taskID: String, status: String) async throws -> Bool {
+        try await updateTaskStatusInternal(taskID: taskID, status: status, onlyIfCurrent: nil)
+    }
+
+    @discardableResult
+    private func updateTaskStatus(taskID: String, status: String, onlyIfCurrent currentStatuses: Set<String>) async throws -> Bool {
+        try await updateTaskStatusInternal(taskID: taskID, status: status, onlyIfCurrent: currentStatuses)
+    }
+
+    @discardableResult
+    private func updateTaskStatusInternal(
+        taskID: String,
+        status: String,
+        onlyIfCurrent currentStatuses: Set<String>?
+    ) async throws -> Bool {
         let recordID = CKRecord.ID(recordName: taskID, zoneID: BackgroundCloudSchema.zoneID)
         let record = try await database.record(for: recordID)
-        record[BackgroundCloudSchema.Field.status] = status as CKRecordValue
-        record[BackgroundCloudSchema.Field.updatedAt] = Date() as CKRecordValue
-        cache(try await database.save(record))
+        guard let savedRecord = try await saveTaskStatus(
+            record,
+            status: status,
+            updatedAt: Date(),
+            onlyIfCurrent: currentStatuses
+        ) else {
+            return false
+        }
+
+        cache(savedRecord)
         try await appendEvent(taskID: taskID, kind: "status", message: "Status changed to \(statusTitle(status)).")
+        return true
+    }
+
+    private func saveTaskStatus(
+        _ record: CKRecord,
+        status: String,
+        updatedAt: Date,
+        onlyIfCurrent currentStatuses: Set<String>?
+    ) async throws -> CKRecord? {
+        do {
+            guard try applyTaskStatus(status, updatedAt: updatedAt, to: record, onlyIfCurrent: currentStatuses) else {
+                cache(record)
+                return nil
+            }
+            return try await database.save(record)
+        } catch {
+            guard let cloudError = error as? CKError,
+                  cloudError.code == .serverRecordChanged,
+                  let serverRecord = cloudError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord else {
+                throw error
+            }
+
+            guard try applyTaskStatus(status, updatedAt: updatedAt, to: serverRecord, onlyIfCurrent: currentStatuses) else {
+                cache(serverRecord)
+                return nil
+            }
+            return try await database.save(serverRecord)
+        }
+    }
+
+    private func applyTaskStatus(
+        _ status: String,
+        updatedAt: Date,
+        to record: CKRecord,
+        onlyIfCurrent currentStatuses: Set<String>?
+    ) throws -> Bool {
+        if let currentStatuses {
+            let currentStatus = try record.stringValue(BackgroundCloudSchema.Field.status)
+            guard currentStatuses.contains(currentStatus) else {
+                return false
+            }
+        }
+
+        record[BackgroundCloudSchema.Field.status] = status as CKRecordValue
+        record[BackgroundCloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        return true
     }
 
     @discardableResult
@@ -548,6 +731,19 @@ private final class BackgroundCloudAgent {
 
     private func fetchEvents() async throws -> [CKRecord] {
         try await fetchRecords(recordType: BackgroundCloudSchema.RecordType.taskEvent)
+    }
+
+    private func liveTaskStatus(taskID: String) async throws -> String? {
+        let recordID = CKRecord.ID(recordName: taskID, zoneID: BackgroundCloudSchema.zoneID)
+        do {
+            let record = try await database.record(for: recordID)
+            return try record.stringValue(BackgroundCloudSchema.Field.status)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return nil
+            }
+            throw error
+        }
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {
@@ -643,6 +839,10 @@ private final class CodexMacHelperXPCService: NSObject, CodexMacHelperXPCProtoco
 
     func execute(_ requestData: Data, withReply reply: @escaping (Data) -> Void) {
         reply(runner.run(requestData: requestData))
+    }
+
+    func cancelTask(_ taskID: String, withReply reply: @escaping (Bool) -> Void) {
+        reply(runner.cancel(taskID: taskID))
     }
 }
 
