@@ -2,7 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_ROOT="${BUILD_ROOT:-$(mktemp -d "${TMPDIR:-/tmp}/codex-helper-boundary.XXXXXX")}"
+if [[ -z "${BUILD_ROOT:-}" ]]; then
+    BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/codex-helper-boundary.XXXXXX")"
+    trap 'rm -rf "${BUILD_ROOT}"' EXIT
+fi
 PROJECT_PATH="${ROOT_DIR}/CodexMobile.xcodeproj"
 SCHEME="CodexMacCompanion"
 CONFIGURATION="Debug"
