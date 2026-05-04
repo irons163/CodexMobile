@@ -4,16 +4,20 @@ struct TaskDetailView: View {
     let task: CodexTask
     let events: [CodexTaskEvent]
     let approval: CodexApproval?
+    let onCancelTask: @MainActor (CodexTask) async -> Void
     let onApprovalResponse: @MainActor (CodexApproval, CodexApprovalStatus) async -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isRespondingToApproval = false
+    @State private var isCancellingTask = false
+    @State private var isShowingCancelConfirmation = false
     @State private var expandedEventIDs: Set<CodexTaskEvent.ID> = []
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 header
+                taskControlSection
                 approvalSection
                 promptCard
                 eventTimeline
@@ -27,6 +31,17 @@ struct TaskDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .confirmationDialog(
+            "Cancel Task?",
+            isPresented: $isShowingCancelConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Cancel Task", role: .destructive) {
+                cancelTask()
+            }
+        } message: {
+            Text("This marks the task cancelled before the Mac starts executor access.")
+        }
     }
 
     private var header: some View {
@@ -70,6 +85,21 @@ struct TaskDetailView: View {
     }
 
     @ViewBuilder
+    private var taskControlSection: some View {
+        if task.isMobileCancellable {
+            InfoCard(icon: "xmark.circle.fill", title: "Task control", tint: .red) {
+                Button(role: .destructive) {
+                    isShowingCancelConfirmation = true
+                } label: {
+                    Label(isCancellingTask ? "Cancelling" : "Cancel Task", systemImage: "xmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .disabled(isCancellingTask || isRespondingToApproval)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var approvalSection: some View {
         if let approval {
             approvalCard(approval)
@@ -96,7 +126,7 @@ struct TaskDetailView: View {
                     }
                 }
 
-                if approval.status == .pending {
+                if approval.status == .pending && task.status == .needsApproval {
                     HStack(spacing: 10) {
                         Button("Reject", role: .destructive) {
                             respond(to: approval, with: .rejected)
@@ -110,7 +140,7 @@ struct TaskDetailView: View {
                     }
                     .disabled(isRespondingToApproval)
                 } else {
-                    Text("This approval was \(approval.status.title.lowercased()).")
+                    Text(approvalSummaryText(approval))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -179,6 +209,22 @@ struct TaskDetailView: View {
             await onApprovalResponse(approval, status)
             isRespondingToApproval = false
         }
+    }
+
+    private func cancelTask() {
+        guard task.isMobileCancellable, !isCancellingTask else { return }
+        isCancellingTask = true
+        Task { @MainActor in
+            await onCancelTask(task)
+            isCancellingTask = false
+        }
+    }
+
+    private func approvalSummaryText(_ approval: CodexApproval) -> String {
+        if approval.status == .pending {
+            return "This task is \(task.status.title.lowercased()), so the pending approval is no longer actionable."
+        }
+        return "This approval was \(approval.status.title.lowercased())."
     }
 }
 
@@ -398,6 +444,12 @@ private extension CodexApprovalStatus {
     }
 }
 
+private extension CodexTask {
+    var isMobileCancellable: Bool {
+        status == .queued || status == .needsApproval
+    }
+}
+
 #if DEBUG
 extension TaskDetailView {
     static var sampleHarness: some View {
@@ -405,8 +457,10 @@ extension TaskDetailView {
             TaskDetailView(
                 task: sampleTask,
                 events: sampleEvents,
-                approval: sampleApproval
-            ) { _, _ in }
+                approval: sampleApproval,
+                onCancelTask: { _ in },
+                onApprovalResponse: { _, _ in }
+            )
         }
     }
 

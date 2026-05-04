@@ -64,40 +64,6 @@ enum CloudKitOperationTimeoutError: Error, LocalizedError {
     }
 }
 
-private final class CloudKitAccountStatusContinuationBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<CKAccountStatus, Error>?
-    private var result: Result<CKAccountStatus, Error>?
-
-    func setContinuation(_ continuation: CheckedContinuation<CKAccountStatus, Error>) {
-        lock.lock()
-        if let result {
-            self.result = nil
-            lock.unlock()
-            continuation.resume(with: result)
-            return
-        }
-
-        self.continuation = continuation
-        lock.unlock()
-    }
-
-    func resume(with result: Result<CKAccountStatus, Error>) {
-        lock.lock()
-        guard let continuation else {
-            if self.result == nil {
-                self.result = result
-            }
-            lock.unlock()
-            return
-        }
-
-        self.continuation = nil
-        lock.unlock()
-        continuation.resume(with: result)
-    }
-}
-
 extension CKAccountStatus {
     var displayName: String {
         switch self {
@@ -368,15 +334,38 @@ final class CodexCloudStore {
 
     @discardableResult
     func syncHistoryTranscript(for sessionID: String) async -> Bool {
+        await syncHistoryTranscript(sessionID: sessionID, expectedChunkCount: nil)
+    }
+
+    @discardableResult
+    func syncHistoryTranscript(for session: CodexHistorySession) async -> Bool {
+        await syncHistoryTranscript(sessionID: session.id, expectedChunkCount: session.fullTranscriptChunkCount)
+    }
+
+    @discardableResult
+    private func syncHistoryTranscript(sessionID: String, expectedChunkCount: Int?) async -> Bool {
         guard backendMode == .cloudKit else { return true }
 
         do {
-            let chunks = try await fetchHistoryTranscriptChunks(for: sessionID)
+            let chunks: [CodexHistoryTranscriptChunk]
+            if let expectedChunkCount, expectedChunkCount > 0 {
+                chunks = try await fetchHistoryTranscriptChunks(
+                    sessionID: sessionID,
+                    expectedChunkCount: expectedChunkCount
+                )
+            } else if expectedChunkCount == 0 {
+                chunks = []
+            } else {
+                chunks = try await fetchHistoryTranscriptChunks(for: sessionID)
+            }
+
             mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
             lastErrorMessage = nil
+            recordSyncSuccess(operation: "Transcript download", includeHistory: true)
             return true
         } catch {
             lastErrorMessage = error.localizedDescription
+            recordSyncFailure(operation: "Transcript download", includeHistory: true, error: error)
             return false
         }
     }
@@ -388,6 +377,14 @@ final class CodexCloudStore {
     ) async throws {
         if backendMode == .simulatorDemo {
             mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+            try await updateHistoryTranscriptSummary(
+                sessionID: sessionID,
+                itemCount: chunks.reduce(0) { $0 + $1.itemCount },
+                chunkCount: chunks.count,
+                syncedAt: chunks.map(\.syncedAt).max() ?? Date()
+            )
+            lastErrorMessage = nil
+            recordSyncSuccess(operation: "Transcript upload", includeHistory: true)
             return
         }
 
@@ -613,6 +610,18 @@ final class CodexCloudStore {
         }
     }
 
+    func cancelTask(taskID: String) async {
+        do {
+            if let pendingApproval = approval(for: taskID),
+               pendingApproval.status == .pending {
+                try await updateApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
+            }
+            try await updateTaskStatus(taskID: taskID, status: .cancelled)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
     private func upsertLocalApproval(_ approval: CodexApproval) {
         if let index = approvals.firstIndex(where: { $0.id == approval.id }) {
             approvals[index] = approval
@@ -710,28 +719,28 @@ final class CodexCloudStore {
     }
 
     private func cloudKitAccountStatus(timeoutSeconds: Int) async throws -> CKAccountStatus {
-        let box = CloudKitAccountStatusContinuationBox()
-        Task.detached {
-            try? await Task.sleep(for: .seconds(timeoutSeconds))
-            box.resume(with: .failure(CloudKitOperationTimeoutError.timedOut(
-                operation: "CloudKit account check",
-                seconds: timeoutSeconds
-            )))
-        }
-
-        Task.detached {
-            let container = CKContainer(identifier: CloudSchema.containerIdentifier)
-            container.accountStatus { status, error in
-                if let error {
-                    box.resume(with: .failure(error))
-                } else {
-                    box.resume(with: .success(status))
-                }
+        try await withThrowingTaskGroup(of: CKAccountStatus.self) { group in
+            group.addTask {
+                try await CKContainer(identifier: CloudSchema.containerIdentifier).accountStatus()
             }
-        }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            box.setContinuation(continuation)
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeoutSeconds))
+                throw CloudKitOperationTimeoutError.timedOut(
+                    operation: "CloudKit account check",
+                    seconds: timeoutSeconds
+                )
+            }
+
+            guard let status = try await group.next() else {
+                throw CloudKitOperationTimeoutError.timedOut(
+                    operation: "CloudKit account check",
+                    seconds: timeoutSeconds
+                )
+            }
+
+            group.cancelAll()
+            return status
         }
     }
 
@@ -929,6 +938,47 @@ final class CodexCloudStore {
         try await fetchHistoryTranscriptChunks()
             .filter { $0.sessionID == sessionID }
             .sorted { $0.chunkIndex < $1.chunkIndex }
+    }
+
+    private func fetchHistoryTranscriptChunks(
+        sessionID: String,
+        expectedChunkCount: Int
+    ) async throws -> [CodexHistoryTranscriptChunk] {
+        let safeChunkCount = max(0, expectedChunkCount)
+        guard safeChunkCount > 0 else { return [] }
+
+        var output: [CodexHistoryTranscriptChunk] = []
+        var firstError: Error?
+        let batchSize = 200
+
+        for startIndex in stride(from: 0, to: safeChunkCount, by: batchSize) {
+            let endIndex = min(startIndex + batchSize, safeChunkCount)
+            let recordIDs = (startIndex..<endIndex).map { chunkIndex in
+                CKRecord.ID(
+                    recordName: CodexHistoryTranscriptChunk.recordID(sessionID: sessionID, chunkIndex: chunkIndex),
+                    zoneID: CloudSchema.zoneID
+                )
+            }
+            let results = try await database.records(for: recordIDs)
+
+            for recordID in recordIDs {
+                guard let result = results[recordID] else { continue }
+                switch result {
+                case .success(let record):
+                    if let chunk = try? CodexHistoryTranscriptChunk(record: record) {
+                        output.append(chunk)
+                    }
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+            }
+        }
+
+        if output.isEmpty, let firstError {
+            throw firstError
+        }
+
+        return output.sorted { $0.chunkIndex < $1.chunkIndex }
     }
 
     private func fetchHistoryTranscriptChunks() async throws -> [CodexHistoryTranscriptChunk] {

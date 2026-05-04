@@ -2,6 +2,9 @@ import CloudKit
 import Foundation
 
 private let machServiceName = "com.phil.CodexMacHelper"
+private let allowedXPCClientBundleIdentifier = "com.phil.CodexMacCompanion"
+private let allowedXPCClientTeamIdentifier = "T6VV6T753H"
+private let allowedXPCClientRequirement = "identifier \"\(allowedXPCClientBundleIdentifier)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(allowedXPCClientTeamIdentifier)\""
 private let allowedCodexPaths = [
     "/opt/homebrew/bin/codex",
     "/usr/local/bin/codex"
@@ -651,9 +654,16 @@ private final class CodexMacHelperListenerDelegate: NSObject, NSXPCListenerDeleg
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        newConnection.setCodeSigningRequirement(allowedXPCClientRequirement)
         newConnection.exportedInterface = NSXPCInterface(with: CodexMacHelperXPCProtocol.self)
         newConnection.exportedObject = service
         newConnection.resume()
+        NSLog(
+            "CodexMacHelper accepted XPC connection from pid %d requiring %@ signed by team %@.",
+            newConnection.processIdentifier,
+            allowedXPCClientBundleIdentifier,
+            allowedXPCClientTeamIdentifier
+        )
         return true
     }
 }

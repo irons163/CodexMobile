@@ -27,6 +27,26 @@ struct MobileRootView: View {
         store.historySessions.filter(\.hasImportedFullTranscript).count
     }
 
+    private var metadataOnlyHistoryCount: Int {
+        max(0, store.historySessions.count - fullTranscriptHistoryCount)
+    }
+
+    private var importedTranscriptItemCount: Int {
+        store.historySessions.reduce(0) { $0 + $1.fullTranscriptItemCount }
+    }
+
+    private var importedTranscriptChunkCount: Int {
+        store.historySessions.reduce(0) { $0 + $1.fullTranscriptChunkCount }
+    }
+
+    private var latestHistorySyncDate: Date? {
+        store.historySessions.map(\.syncedAt).max()
+    }
+
+    private var latestFullTranscriptSyncDate: Date? {
+        store.historySessions.compactMap(\.fullTranscriptSyncedAt).max()
+    }
+
     private var selectedTask: CodexTask? {
         if case .task(let id) = selectedSidebarItem {
             return store.tasks.first { $0.id == id }
@@ -92,6 +112,7 @@ struct MobileRootView: View {
                 DashboardHeroCard(
                     taskCount: store.tasks.count,
                     historyCount: store.historySessions.count,
+                    fullTranscriptCount: fullTranscriptHistoryCount,
                     macCount: macCompanions.count,
                     backendMode: store.backendMode,
                     isSyncing: store.isSyncing
@@ -115,6 +136,21 @@ struct MobileRootView: View {
                     }
                 }
                 .listCardRow()
+            }
+
+            if !store.historySessions.isEmpty {
+                Section {
+                    HistoryImportStatusCard(
+                        totalCount: store.historySessions.count,
+                        fullCount: fullTranscriptHistoryCount,
+                        metadataOnlyCount: metadataOnlyHistoryCount,
+                        importedItemCount: importedTranscriptItemCount,
+                        importedChunkCount: importedTranscriptChunkCount,
+                        latestMetadataSync: latestHistorySyncDate,
+                        latestTranscriptSync: latestFullTranscriptSyncDate
+                    )
+                    .listCardRow()
+                }
             }
 
             if store.backendMode == .simulatorDemo, let message = store.statusMessage {
@@ -151,7 +187,8 @@ struct MobileRootView: View {
                     HistoryFilterControl(
                         selection: $historyListFilterRaw,
                         totalCount: store.historySessions.count,
-                        fullCount: fullTranscriptHistoryCount
+                        fullCount: fullTranscriptHistoryCount,
+                        metadataOnlyCount: metadataOnlyHistoryCount
                     )
                     .listCardRow()
 
@@ -226,10 +263,14 @@ struct MobileRootView: View {
             TaskDetailView(
                 task: selectedTask,
                 events: store.events(for: selectedTask.id),
-                approval: store.approval(for: selectedTask.id)
-            ) { approval, status in
-                await store.respondToApproval(approvalID: approval.id, status: status)
-            }
+                approval: store.approval(for: selectedTask.id),
+                onCancelTask: { task in
+                    await store.cancelTask(taskID: task.id)
+                },
+                onApprovalResponse: { approval, status in
+                    await store.respondToApproval(approvalID: approval.id, status: status)
+                }
+            )
         } else {
             EmptyDetailView {
                 showComposer()
@@ -312,6 +353,7 @@ private enum HistoryListFilter: String, CaseIterable, Identifiable {
 private struct DashboardHeroCard: View {
     let taskCount: Int
     let historyCount: Int
+    let fullTranscriptCount: Int
     let macCount: Int
     let backendMode: CodexCloudBackendMode
     let isSyncing: Bool
@@ -346,7 +388,11 @@ private struct DashboardHeroCard: View {
                 }
 
                 HStack(spacing: 8) {
+                    DashboardPill(icon: "text.bubble.fill", text: "\(fullTranscriptCount) full")
                     DashboardPill(icon: "desktopcomputer", text: "\(macCount) Macs")
+                }
+
+                HStack(spacing: 8) {
                     DashboardPill(icon: "icloud", text: backendMode.title)
                 }
             }
@@ -508,6 +554,83 @@ private struct DiagnosticsPill: View {
     }
 }
 
+private struct HistoryImportStatusCard: View {
+    let totalCount: Int
+    let fullCount: Int
+    let metadataOnlyCount: Int
+    let importedItemCount: Int
+    let importedChunkCount: Int
+    let latestMetadataSync: Date?
+    let latestTranscriptSync: Date?
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var fullRatio: Double {
+        guard totalCount > 0 else { return 0 }
+        return Double(fullCount) / Double(totalCount)
+    }
+
+    private var coveragePercent: Int {
+        Int((fullRatio * 100).rounded())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "chart.bar.doc.horizontal")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.indigo)
+                    .frame(width: 30, height: 30)
+                    .background(MobileTheme.tintFill(.indigo, colorScheme), in: Circle())
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("History import coverage")
+                        .font(.headline.weight(.bold))
+                    Text(summaryText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            ProgressView(value: fullRatio)
+                .tint(.indigo)
+
+            HStack(spacing: 8) {
+                DiagnosticsPill(icon: "clock.arrow.circlepath", text: "\(totalCount) metadata")
+                DiagnosticsPill(icon: "text.bubble.fill", text: "\(fullCount) full")
+            }
+
+            HStack(spacing: 8) {
+                DiagnosticsPill(icon: "doc.plaintext", text: "\(importedItemCount) items")
+                DiagnosticsPill(icon: "square.stack.3d.up", text: "\(importedChunkCount) chunks")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                if let latestMetadataSync {
+                    Text("Metadata refreshed \(latestMetadataSync, style: .relative).")
+                }
+                if let latestTranscriptSync {
+                    Text("Full transcript refreshed \(latestTranscriptSync, style: .relative).")
+                } else if metadataOnlyCount > 0 {
+                    Text("Run bulk transcript import on the Mac companion to copy readable conversation text.")
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .dashboardCard()
+    }
+
+    private var summaryText: String {
+        if fullCount == 0 {
+            return "\(totalCount) sessions are metadata-only. Full transcript text has not been imported yet."
+        }
+        if metadataOnlyCount == 0 {
+            return "All \(totalCount) imported sessions include readable transcript text."
+        }
+        return "\(coveragePercent)% of imported sessions include full transcript text; \(metadataOnlyCount) remain metadata-only."
+    }
+}
+
 private struct SectionHeader: View {
     let title: String
     let count: Int
@@ -566,6 +689,7 @@ private struct HistoryFilterControl: View {
     @Binding var selection: String
     let totalCount: Int
     let fullCount: Int
+    let metadataOnlyCount: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -576,9 +700,12 @@ private struct HistoryFilterControl: View {
             }
             .pickerStyle(.segmented)
 
-            HStack(spacing: 8) {
-                Label("\(totalCount) total", systemImage: "clock.arrow.circlepath")
-                Label("\(fullCount) full", systemImage: "text.bubble.fill")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Label("\(totalCount) total", systemImage: "clock.arrow.circlepath")
+                    Label("\(fullCount) full", systemImage: "text.bubble.fill")
+                }
+                Label("\(metadataOnlyCount) metadata-only", systemImage: "lock.doc")
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
@@ -625,6 +752,8 @@ private struct HistorySessionRow: View {
 
                 if session.hasImportedFullTranscript {
                     FullTranscriptBadge(itemCount: session.fullTranscriptItemCount)
+                } else {
+                    MetadataOnlyBadge()
                 }
 
                 Text(session.model)
@@ -657,7 +786,7 @@ private struct FullTranscriptBadge: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Label(itemCount > 0 ? "Full" : "Full", systemImage: "text.bubble.fill")
+        Label(itemCount > 0 ? "\(itemCount) items" : "Full", systemImage: "text.bubble.fill")
             .font(.caption2.weight(.bold))
             .textCase(.uppercase)
             .foregroundStyle(.indigo)
@@ -665,6 +794,21 @@ private struct FullTranscriptBadge: View {
             .padding(.vertical, 4)
             .background(MobileTheme.tintFill(.indigo, colorScheme), in: Capsule())
             .accessibilityLabel("Full transcript imported")
+    }
+}
+
+private struct MetadataOnlyBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Label("Metadata", systemImage: "lock.doc")
+            .font(.caption2.weight(.bold))
+            .textCase(.uppercase)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
+            .accessibilityLabel("Metadata only")
     }
 }
 
@@ -750,11 +894,18 @@ private struct HistorySessionDetailView: View {
                     .font(.system(size: 32, weight: .black, design: .rounded))
                     .lineLimit(3)
 
-                HStack(spacing: 8) {
-                    HistoryMetaPill(icon: "folder", text: session.workspaceDisplayName)
-                    HistoryMetaPill(icon: "cpu", text: session.model)
-                    if session.hasImportedFullTranscript {
-                        HistoryMetaPill(icon: "text.bubble.fill", text: "\(session.fullTranscriptItemCount) items")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        HistoryMetaPill(icon: "folder", text: session.workspaceDisplayName)
+                        HistoryMetaPill(icon: "cpu", text: session.model)
+                    }
+                    HStack(spacing: 8) {
+                        if session.hasImportedFullTranscript {
+                            HistoryMetaPill(icon: "text.bubble.fill", text: "\(session.fullTranscriptItemCount) items")
+                            HistoryMetaPill(icon: "square.stack.3d.up", text: "\(session.fullTranscriptChunkCount) chunks")
+                        } else {
+                            HistoryMetaPill(icon: "lock.doc", text: "Metadata only")
+                        }
                     }
                 }
 
@@ -791,6 +942,10 @@ private struct HistorySessionDetailView: View {
                 HistoryDetailRow(label: "Created", value: session.createdAt.formatted(date: .abbreviated, time: .shortened))
                 HistoryDetailRow(label: "Last updated", value: session.updatedAt.formatted(date: .abbreviated, time: .shortened))
                 HistoryDetailRow(label: "Synced", value: session.syncedAt.formatted(date: .abbreviated, time: .shortened))
+                HistoryDetailRow(label: "Transcript", value: transcriptMetadataSummary)
+                if let fullTranscriptSyncedAt = session.fullTranscriptSyncedAt {
+                    HistoryDetailRow(label: "Transcript synced", value: fullTranscriptSyncedAt.formatted(date: .abbreviated, time: .shortened))
+                }
             }
             .padding(12)
             .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -814,14 +969,38 @@ private struct HistorySessionDetailView: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
         } else if let transcriptErrorMessage {
-            Label(transcriptErrorMessage, systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 10) {
+                Label(transcriptErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+
+                Button {
+                    Task { await loadTranscript(force: true) }
+                } label: {
+                    Label("Retry transcript download", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            }
+        } else if session.hasImportedFullTranscript && transcriptItems.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Transcript is marked as imported, but no chunks are loaded on this device yet.")
+                    .font(.headline.weight(.semibold))
+                Text("Expected \(session.fullTranscriptItemCount) readable items in \(session.fullTranscriptChunkCount) CloudKit chunks. Try syncing again; if it still stays empty, re-run transcript import on the Mac companion.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    Task { await loadTranscript(force: true) }
+                } label: {
+                    Label("Check transcript again", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            }
         } else if transcriptItems.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("No full transcript imported yet.")
+                Text("Metadata-only session.")
                     .font(.headline.weight(.semibold))
-                Text("Open the Mac companion, import metadata, then import this session or run a bulk transcript import. Readable user, Codex, and tool messages will appear here after sync.")
+                Text("This record only contains the session title, workspace, model, and timestamps. Open the Mac companion and import this session or run a bulk transcript import to make readable user, Codex, and tool messages appear here.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -858,6 +1037,13 @@ private struct HistorySessionDetailView: View {
         }
     }
 
+    private var transcriptMetadataSummary: String {
+        guard session.hasImportedFullTranscript else {
+            return "Metadata only"
+        }
+        return "\(session.fullTranscriptItemCount) items / \(session.fullTranscriptChunkCount) chunks"
+    }
+
     private var transcriptSearchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -892,11 +1078,12 @@ private struct HistorySessionDetailView: View {
         }
     }
 
-    private func loadTranscript() async {
+    private func loadTranscript(force: Bool = false) async {
         transcriptErrorMessage = nil
-        guard transcriptItems.isEmpty else { return }
+        guard session.hasImportedFullTranscript else { return }
+        guard force || transcriptItems.isEmpty else { return }
         isLoadingTranscript = true
-        let didLoad = await store.syncHistoryTranscript(for: session.id)
+        let didLoad = await store.syncHistoryTranscript(for: session)
         isLoadingTranscript = false
 
         if !didLoad, store.transcriptItems(for: session.id).isEmpty {
