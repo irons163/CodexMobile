@@ -525,6 +525,7 @@ private final class BackgroundCloudAgent {
         guard !trimmedPath.isEmpty else { return "" }
         return URL(fileURLWithPath: trimmedPath)
             .standardizedFileURL
+            .resolvingSymlinksInPath()
             .path
     }
 

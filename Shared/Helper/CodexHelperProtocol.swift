@@ -105,7 +105,10 @@ extension CodexHelperExecutionRequest {
             throw CodexHelperValidationError.codexPathNotAllowed("")
         }
 
-        let canonicalCodexPath = URL(fileURLWithPath: requestedCodexPath).standardizedFileURL.path
+        let canonicalCodexPath = URL(fileURLWithPath: requestedCodexPath)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+            .path
         guard CodexHelperProtocol.allowedCodexPaths.contains(canonicalCodexPath) else {
             throw CodexHelperValidationError.codexPathNotAllowed(canonicalCodexPath)
         }
@@ -129,7 +132,9 @@ extension CodexHelperExecutionRequest {
             throw CodexHelperValidationError.workspaceMissing(path)
         }
 
-        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let url = URL(fileURLWithPath: path)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw CodexHelperValidationError.workspaceMissing(path)

@@ -18,6 +18,7 @@ extension CompanionExecutorConfiguration {
         guard !trimmedPath.isEmpty else { return "" }
         return URL(fileURLWithPath: trimmedPath)
             .standardizedFileURL
+            .resolvingSymlinksInPath()
             .path
     }
 
@@ -26,6 +27,7 @@ extension CompanionExecutorConfiguration {
         guard !trimmedPath.isEmpty else { return "" }
         return URL(fileURLWithPath: trimmedPath)
             .standardizedFileURL
+            .resolvingSymlinksInPath()
             .path
     }
 
