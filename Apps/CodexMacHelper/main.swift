@@ -506,7 +506,7 @@ private final class BackgroundCloudAgent {
         timeoutSeconds: TimeInterval
     ) -> CodexHelperExecutionRequest {
         let workspaceRoot = normalizedPath(approval.workspaceRoot.isEmpty ? configuration.workspaceRoot : approval.workspaceRoot)
-        let codexPath = normalizedPath(approval.codexPath.isEmpty ? configuration.codexPath : approval.codexPath)
+        let codexPath = normalizedCodexPath(approval.codexPath.isEmpty ? configuration.codexPath : approval.codexPath)
         let sandboxMode = approval.sandboxMode.isEmpty ? configuration.sandboxMode : approval.sandboxMode
         return CodexHelperExecutionRequest(
             schemaVersion: CodexHelperProtocol.schemaVersion,
@@ -526,6 +526,14 @@ private final class BackgroundCloudAgent {
         return URL(fileURLWithPath: trimmedPath)
             .standardizedFileURL
             .resolvingSymlinksInPath()
+            .path
+    }
+
+    private func normalizedCodexPath(_ path: String) -> String {
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmedPath)
+            .standardizedFileURL
             .path
     }
 
@@ -795,7 +803,7 @@ private final class BackgroundCloudAgent {
 
     private func approvalCodexPath(for configuration: CodexBackgroundAgentConfiguration) -> String {
         guard configuration.executionMode == "codexCLI" else { return configuration.codexPath }
-        return normalizedPath(configuration.codexPath)
+        return normalizedCodexPath(configuration.codexPath)
     }
 
     private func approvalWorkspaceRoot(for configuration: CodexBackgroundAgentConfiguration) -> String {

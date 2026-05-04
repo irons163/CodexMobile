@@ -107,7 +107,6 @@ extension CodexHelperExecutionRequest {
 
         let canonicalCodexPath = URL(fileURLWithPath: requestedCodexPath)
             .standardizedFileURL
-            .resolvingSymlinksInPath()
             .path
         guard CodexHelperProtocol.allowedCodexPaths.contains(canonicalCodexPath) else {
             throw CodexHelperValidationError.codexPathNotAllowed(canonicalCodexPath)

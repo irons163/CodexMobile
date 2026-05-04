@@ -10,6 +10,17 @@ HELPER_BIN="${BUILD_ROOT}/Build/Products/${CONFIGURATION}/CodexMacHelper.app/Con
 COMPANION_APP="${BUILD_ROOT}/Build/Products/${CONFIGURATION}/Codex Mac Companion.app"
 COMPANION_REQUIREMENT='identifier "com.phil.CodexMacCompanion" and anchor apple generic and certificate leaf[subject.OU] = "T6VV6T753H"'
 
+find_allowed_codex() {
+    local candidate
+    for candidate in /opt/homebrew/bin/codex /usr/local/bin/codex; do
+        if [[ -x "${candidate}" ]]; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
+
 echo "Building ${SCHEME} into ${BUILD_ROOT}"
 xcodebuild \
     -project "${PROJECT_PATH}" \
@@ -64,5 +75,26 @@ run_rejected_request \
     "rejects codex binary outside allowlist" \
     '{"schemaVersion":1,"taskID":"codex-path","prompt":"hello","codexPath":"/tmp/codex","workspaceRoot":"/tmp","sandboxMode":"read-only","allowedWorkspaceRoots":["/tmp"],"timeoutSeconds":1}' \
     "Codex path is not in the helper allowlist"
+
+if ALLOWED_CODEX_BIN="$(find_allowed_codex)"; then
+    WORKSPACE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/codex-helper-workspaces.XXXXXX")"
+    ALLOWED_WORKSPACE="${WORKSPACE_ROOT}/allowed"
+    BLOCKED_WORKSPACE="${WORKSPACE_ROOT}/blocked"
+    SYMLINKED_WORKSPACE="${ALLOWED_WORKSPACE}/escape"
+    mkdir -p "${ALLOWED_WORKSPACE}" "${BLOCKED_WORKSPACE}"
+    ln -s "${BLOCKED_WORKSPACE}" "${SYMLINKED_WORKSPACE}"
+
+    run_rejected_request \
+        "rejects workspace outside allowlist" \
+        "$(printf '{"schemaVersion":1,"taskID":"workspace","prompt":"hello","codexPath":"%s","workspaceRoot":"%s","sandboxMode":"read-only","allowedWorkspaceRoots":["%s"],"timeoutSeconds":1}' "${ALLOWED_CODEX_BIN}" "${BLOCKED_WORKSPACE}" "${ALLOWED_WORKSPACE}")" \
+        "Workspace is not in the helper allowlist"
+
+    run_rejected_request \
+        "rejects symlink workspace escape" \
+        "$(printf '{"schemaVersion":1,"taskID":"workspace-symlink","prompt":"hello","codexPath":"%s","workspaceRoot":"%s","sandboxMode":"read-only","allowedWorkspaceRoots":["%s"],"timeoutSeconds":1}' "${ALLOWED_CODEX_BIN}" "${SYMLINKED_WORKSPACE}" "${ALLOWED_WORKSPACE}")" \
+        "Workspace is not in the helper allowlist"
+else
+    echo "skip - workspace allowlist checks require /opt/homebrew/bin/codex or /usr/local/bin/codex"
+fi
 
 echo "Helper boundary checks passed."
