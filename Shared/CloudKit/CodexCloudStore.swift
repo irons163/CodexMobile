@@ -642,22 +642,25 @@ final class CodexCloudStore {
         return approval
     }
 
-    func updateApprovalStatus(approvalID: String, status: CodexApprovalStatus) async throws {
+    @discardableResult
+    func updateApprovalStatus(approvalID: String, status: CodexApprovalStatus) async throws -> Bool {
         if backendMode == .simulatorDemo {
-            updateSimulatorDemoApprovalStatus(approvalID: approvalID, status: status)
-            return
+            return updateSimulatorDemoApprovalStatus(approvalID: approvalID, status: status)
         }
 
         let recordID = CKRecord.ID(recordName: approvalID, zoneID: CloudSchema.zoneID)
         let record = try await database.record(for: recordID)
         let taskID = try record.stringValue(CloudSchema.Field.taskID)
         let updatedAt = Date()
-        let applyStatus: (CKRecord) -> Void = { record in
-            record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
-            record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        guard let savedRecord = try await saveApprovalStatus(
+            record,
+            status: status,
+            updatedAt: updatedAt,
+            onlyIfCurrent: [.pending]
+        ) else {
+            try await refreshAll(includeHistory: false)
+            return false
         }
-        applyStatus(record)
-        let savedRecord = try await saveRecordHandlingServerChange(record, applying: applyStatus)
 
         if let approval = try? CodexApproval(record: savedRecord) {
             upsertLocalApproval(approval)
@@ -669,6 +672,7 @@ final class CodexCloudStore {
             message: "Approval \(status.title.lowercased()) on mobile controller."
         )
         try await refreshAll(includeHistory: false)
+        return true
     }
 
     func respondToApproval(approvalID: String, status: CodexApprovalStatus) async {
@@ -689,7 +693,7 @@ final class CodexCloudStore {
             try await updateTaskStatusIfCancellable(taskID: taskID, status: .cancelled)
 
             if let pendingApproval = approval(for: taskID), pendingApproval.status == .pending {
-                try? await updateApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
+                _ = try? await updateApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
             }
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -913,6 +917,52 @@ final class CodexCloudStore {
         return true
     }
 
+    private func saveApprovalStatus(
+        _ record: CKRecord,
+        status: CodexApprovalStatus,
+        updatedAt: Date,
+        onlyIfCurrent currentStatuses: Set<CodexApprovalStatus>?
+    ) async throws -> CKRecord? {
+        do {
+            guard try applyApprovalStatus(status, updatedAt: updatedAt, to: record, onlyIfCurrent: currentStatuses) else {
+                return nil
+            }
+            return try await database.save(record)
+        } catch {
+            guard let cloudError = error as? CKError,
+                  cloudError.code == .serverRecordChanged,
+                  let serverRecord = cloudError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord else {
+                throw error
+            }
+
+            guard try applyApprovalStatus(status, updatedAt: updatedAt, to: serverRecord, onlyIfCurrent: currentStatuses) else {
+                return nil
+            }
+            return try await database.save(serverRecord)
+        }
+    }
+
+    private func applyApprovalStatus(
+        _ status: CodexApprovalStatus,
+        updatedAt: Date,
+        to record: CKRecord,
+        onlyIfCurrent currentStatuses: Set<CodexApprovalStatus>?
+    ) throws -> Bool {
+        if let currentStatuses {
+            let currentStatusRaw = try record.stringValue(CloudSchema.Field.status)
+            guard let currentStatus = CodexApprovalStatus(rawValue: currentStatusRaw) else {
+                throw CloudRecordDecodeError.invalidField(CloudSchema.Field.status)
+            }
+            guard currentStatuses.contains(currentStatus) else {
+                return false
+            }
+        }
+
+        record[CloudSchema.Field.status] = status.rawValue as CKRecordValue
+        record[CloudSchema.Field.updatedAt] = updatedAt as CKRecordValue
+        return true
+    }
+
     private func updateTaskStatusIfCancellable(taskID: String, status: CodexTaskStatus) async throws {
         let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
         let record = try await database.record(for: recordID)
@@ -1058,8 +1108,10 @@ final class CodexCloudStore {
         return approval
     }
 
-    private func updateSimulatorDemoApprovalStatus(approvalID: String, status: CodexApprovalStatus) {
-        guard let index = approvals.firstIndex(where: { $0.id == approvalID }) else { return }
+    @discardableResult
+    private func updateSimulatorDemoApprovalStatus(approvalID: String, status: CodexApprovalStatus) -> Bool {
+        guard let index = approvals.firstIndex(where: { $0.id == approvalID }) else { return false }
+        guard approvals[index].status == .pending else { return false }
         approvals[index].status = status
         approvals[index].updatedAt = Date()
         _ = appendSimulatorDemoEvent(
@@ -1067,6 +1119,7 @@ final class CodexCloudStore {
             kind: .status,
             message: "Approval \(status.title.lowercased()) in simulator demo mode."
         )
+        return true
     }
 
     @discardableResult
