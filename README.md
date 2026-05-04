@@ -60,9 +60,17 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 4. The Mac companion polls every 3 seconds and changes the task to `Needs Approval`.
 5. Open the task on iOS, approve or reject the Mac approval request, then watch the dry-run timeline update.
 
+## Local checks
+
+Run the helper boundary regression script after changing helper signing, XPC, sandbox, or allowlist behavior:
+
+```sh
+./Scripts/test-helper-boundary.sh
+```
+
 ## Next integration step
 
-Keep hardening the helper boundary for real-world use: add running-task cancellation, add automated helper-boundary tests, and decide whether to keep the direct-download Mac companion unsandboxed or move to an app-group-scoped XPC design for App Store-style sandboxing.
+Keep hardening the helper boundary for real-world use: add running-task cancellation and decide whether to keep the direct-download Mac companion unsandboxed or move to an app-group-scoped XPC design for App Store-style sandboxing.
 
 The current Codex CLI scaffold stores the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.
 
