@@ -63,7 +63,7 @@ struct DryRunCodexExecutor {
         try await event("Dry-run executor is active. No shell commands or file writes were performed.")
         try await Task.sleep(for: .seconds(1))
         try await throwIfCancelled(shouldCancel)
-        try await event("Next integration point: replace DryRunCodexExecutor with a Codex CLI/session runner that uses this approval gate.")
+        try await event("Switch this Mac to Codex CLI when you want approved tasks to run through the local helper.")
     }
 
     private func throwIfCancelled(_ shouldCancel: () async -> Bool) async throws {

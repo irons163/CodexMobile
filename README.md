@@ -85,7 +85,7 @@ Run the helper boundary regression script after changing helper signing, XPC, sa
 
 Keep hardening the helper boundary for real-world use: decide whether to keep the direct-download Mac companion unsandboxed or move to an app-group-scoped XPC design for App Store-style sandboxing.
 
-The current Codex CLI scaffold stores the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.
+Codex CLI approvals store the approved execution mode, workspace root, Codex binary path, and sandbox mode on the approval record. That prevents a task from being approved under one executor configuration and then running under a different one later.
 
 ## Local helper boundary
 
