@@ -60,6 +60,19 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 4. The Mac companion polls every 3 seconds and changes the task to `Needs Approval`.
 5. Open the task on iOS, approve or reject the Mac approval request, then watch the dry-run timeline update.
 
+## End-to-end validation
+
+Use this checklist before calling a build usable outside the development loop.
+
+- [ ] Dry Run relay: keep the Mac companion in `Dry Run`, send a task from iOS, approve it, and confirm the timeline reaches `Done` without shell access.
+- [ ] Codex CLI preflight: switch the Mac companion to `Codex CLI` and confirm the Preflight panel reports CloudKit, helper, Codex binary, workspace, and sandbox status clearly.
+- [ ] Codex CLI relay: register and approve the helper in System Settings if needed, approve a low-risk task from iOS, and confirm helper log events appear in the task timeline.
+- [ ] Running cancellation: start a Codex CLI task, cancel it from the iOS task detail screen while it is `Running`, and confirm the task stays `Cancelled` instead of flipping to `Done` or `Failed`.
+- [ ] Background helper: register the helper, stop foreground polling or close the companion window, send and approve a task, and confirm the LaunchAgent continues polling and writes task events.
+- [ ] Stale running recovery: simulate or inspect an old `Running` task older than 15 minutes for the current Mac and confirm the companion/helper marks it `Failed` with a recovery event.
+- [ ] CloudKit retry and simulator fallback: run the iOS simulator without iCloud, confirm simulator demo mode activates, then use `Retry CloudKit` after signing into iCloud.
+- [ ] Helper boundary regression: run `./Scripts/test-helper-boundary.sh` and confirm schema, sandbox, binary allowlist, workspace allowlist, and symlink escape checks pass.
+
 ## Local checks
 
 Run the helper boundary regression script after changing helper signing, XPC, sandbox, or allowlist behavior:
