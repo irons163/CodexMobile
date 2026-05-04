@@ -20,7 +20,7 @@ run_step() {
 
 run_step \
     "Whitespace check" \
-    git -C "${ROOT_DIR}" diff --check
+    git -C "${ROOT_DIR}" diff --check HEAD --
 
 run_step \
     "Build CodexMacCompanion" \
