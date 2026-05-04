@@ -577,21 +577,22 @@ private final class BackgroundCloudAgent {
         let record = try await existingRecord(recordID: recordID, recordType: BackgroundCloudSchema.RecordType.approval)
 
         if record[BackgroundCloudSchema.Field.taskID] == nil {
+            let command = approvalCommand(for: task, configuration: configuration)
             record[BackgroundCloudSchema.Field.taskID] = task.id as CKRecordValue
-            record[BackgroundCloudSchema.Field.command] = approvalCommand(for: task, configuration: configuration) as CKRecordValue
+            record[BackgroundCloudSchema.Field.command] = command as CKRecordValue
             record[BackgroundCloudSchema.Field.riskLevel] = riskLevel(for: configuration) as CKRecordValue
             record[BackgroundCloudSchema.Field.status] = "pending" as CKRecordValue
             record[BackgroundCloudSchema.Field.executionMode] = configuration.executionMode as CKRecordValue
-            record[BackgroundCloudSchema.Field.codexPath] = configuration.codexPath as CKRecordValue
-            record[BackgroundCloudSchema.Field.workspaceRoot] = configuration.workspaceRoot as CKRecordValue
-            record[BackgroundCloudSchema.Field.sandboxMode] = configuration.sandboxMode as CKRecordValue
+            record[BackgroundCloudSchema.Field.codexPath] = approvalCodexPath(for: configuration) as CKRecordValue
+            record[BackgroundCloudSchema.Field.workspaceRoot] = approvalWorkspaceRoot(for: configuration) as CKRecordValue
+            record[BackgroundCloudSchema.Field.sandboxMode] = approvalSandboxMode(for: configuration) as CKRecordValue
             record[BackgroundCloudSchema.Field.createdAt] = now as CKRecordValue
             record[BackgroundCloudSchema.Field.updatedAt] = now as CKRecordValue
             cache(try await database.save(record))
             try await appendEvent(
                 taskID: task.id,
                 kind: "approvalRequest",
-                message: "Background helper requested approval before executor access: \(approvalCommand(for: task, configuration: configuration))"
+                message: "Background helper requested approval before executor access: \(command)"
             )
         }
 
@@ -782,14 +783,28 @@ private final class BackgroundCloudAgent {
         if configuration.executionMode == "dryRun" {
             return "Run the background dry-run executor for workspace alias '\(task.workspaceAlias)'. No shell commands or file writes will be performed."
         }
-        return "Run `codex exec` at \(configuration.codexPath) in \(configuration.workspaceRoot) using \(sandboxTitle(configuration.sandboxMode)) sandbox."
+        return "Run `codex exec` at \(approvalCodexPath(for: configuration)) in \(approvalWorkspaceRoot(for: configuration)) using \(sandboxTitle(approvalSandboxMode(for: configuration))) sandbox."
     }
 
     private func riskLevel(for configuration: CodexBackgroundAgentConfiguration) -> String {
         if configuration.executionMode == "dryRun" {
             return "low"
         }
-        return configuration.sandboxMode == "read-only" ? "medium" : "high"
+        return approvalSandboxMode(for: configuration) == "read-only" ? "medium" : "high"
+    }
+
+    private func approvalCodexPath(for configuration: CodexBackgroundAgentConfiguration) -> String {
+        guard configuration.executionMode == "codexCLI" else { return configuration.codexPath }
+        return normalizedPath(configuration.codexPath)
+    }
+
+    private func approvalWorkspaceRoot(for configuration: CodexBackgroundAgentConfiguration) -> String {
+        guard configuration.executionMode == "codexCLI" else { return configuration.workspaceRoot }
+        return normalizedPath(configuration.workspaceRoot)
+    }
+
+    private func approvalSandboxMode(for configuration: CodexBackgroundAgentConfiguration) -> String {
+        configuration.sandboxMode.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func sandboxTitle(_ sandbox: String) -> String {
