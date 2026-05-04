@@ -366,8 +366,11 @@ struct CompanionRootView: View {
         switch helperService.statusText {
         case "Enabled":
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: "Enabled.", state: .success)
-        case "Requires Approval", "Bundled, Needs Register", "Not Registered":
+        case "Requires Approval":
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: .warning)
+        case "Bundled, Needs Register", "Not Registered":
+            let state: CompanionPreflightState = executorConfiguration.executionMode == .codexCLI ? .failure : .warning
+            return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: state)
         default:
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: .failure)
         }
@@ -390,7 +393,7 @@ struct CompanionRootView: View {
         }
 
         return [
-            CompanionPreflightCheck(id: "executor", title: "Executor", detail: "Codex CLI selected.", state: .warning),
+            CompanionPreflightCheck(id: "executor", title: "Executor", detail: "Codex CLI selected.", state: .success),
             codexBinaryPreflightCheck,
             workspacePreflightCheck,
             sandboxPreflightCheck
