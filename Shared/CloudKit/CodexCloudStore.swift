@@ -545,6 +545,14 @@ final class CodexCloudStore {
             .sorted { $0.createdAt < $1.createdAt }
     }
 
+    func staleRunningTasksForCurrentDevice(olderThan cutoff: Date) -> [CodexTask] {
+        tasks
+            .filter { task in
+                task.targetDeviceID == currentDeviceID && task.status == .running && task.updatedAt < cutoff
+            }
+            .sorted { $0.updatedAt < $1.updatedAt }
+    }
+
     func queuedTasksForCurrentDevice() -> [CodexTask] {
         tasks
             .filter { $0.targetDeviceID == currentDeviceID && $0.status == .queued }

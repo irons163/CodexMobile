@@ -4,6 +4,8 @@ import Observation
 @MainActor
 @Observable
 final class CompanionAgent {
+    private static let staleRunningTaskAge: TimeInterval = 15 * 60
+
     private(set) var isRunning = false
     private(set) var lastTick: Date?
 
@@ -42,9 +44,22 @@ final class CompanionAgent {
         lastTick = Date()
         await store.heartbeat()
         await store.syncNow(includeHistory: false)
+        await recoverStaleRunningTasks()
 
         guard let nextTask = store.actionableTasksForCurrentDevice().first else { return }
         await handle(nextTask)
+    }
+
+    private func recoverStaleRunningTasks() async {
+        let cutoff = Date().addingTimeInterval(-Self.staleRunningTaskAge)
+        for task in store.staleRunningTasksForCurrentDevice(olderThan: cutoff) {
+            _ = try? await store.appendEvent(
+                taskID: task.id,
+                kind: .error,
+                message: "Mac companion marked this task failed after it was left running for more than 15 minutes."
+            )
+            _ = try? await store.updateTaskStatus(taskID: task.id, status: .failed, onlyIfCurrent: [.running])
+        }
     }
 
     private func handle(_ task: CodexTask) async {

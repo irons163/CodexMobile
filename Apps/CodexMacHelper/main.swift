@@ -326,6 +326,7 @@ private final class CodexHelperRunner {
 private final class BackgroundCloudAgent {
     private static let pollInterval: Duration = .seconds(10)
     private static let heartbeatInterval: TimeInterval = 60
+    private static let staleRunningTaskAge: TimeInterval = 15 * 60
 
     private let runner: CodexHelperRunner
     private let container = CKContainer(identifier: BackgroundCloudSchema.containerIdentifier)
@@ -356,9 +357,16 @@ private final class BackgroundCloudAgent {
 
             try await prepareCloudKitIfNeeded()
             try await heartbeatIfNeeded(configuration)
-            let tasks = try await fetchTasks()
+            let fetchedTasks = try await fetchTasks()
                 .filter { task in
-                    task.targetDeviceID == configuration.deviceID && (task.status == "queued" || task.status == "needsApproval")
+                    task.targetDeviceID == configuration.deviceID
+                }
+
+            try await recoverStaleRunningTasks(fetchedTasks)
+
+            let tasks = fetchedTasks
+                .filter { task in
+                    task.status == "queued" || task.status == "needsApproval"
                 }
                 .sorted { $0.createdAt < $1.createdAt }
 
@@ -371,6 +379,24 @@ private final class BackgroundCloudAgent {
             return
         } catch {
             NSLog("CodexMacHelper background polling failed: %@", error.localizedDescription)
+        }
+    }
+
+    private func recoverStaleRunningTasks(_ tasks: [BackgroundTask]) async throws {
+        let cutoff = Date().addingTimeInterval(-Self.staleRunningTaskAge)
+        let staleTasks = tasks
+            .filter { task in
+                task.status == "running" && task.updatedAt < cutoff && !isHandlingTaskIDs.contains(task.id)
+            }
+            .sorted { $0.updatedAt < $1.updatedAt }
+
+        for task in staleTasks {
+            try await appendEvent(
+                taskID: task.id,
+                kind: "error",
+                message: "Background helper marked this task failed after it was left running for more than 15 minutes."
+            )
+            _ = try await updateTaskStatus(taskID: task.id, status: "failed", onlyIfCurrent: ["running"])
         }
     }
 
