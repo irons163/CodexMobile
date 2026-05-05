@@ -771,6 +771,16 @@ private final class BackgroundCloudAgent {
     }
 
     private func refreshRecordCache() async throws {
+        do {
+            try await refreshRecordCacheUsingCurrentToken()
+        } catch {
+            guard isChangeTokenExpired(error) else { throw error }
+            resetRecordCache()
+            try await refreshRecordCacheUsingCurrentToken()
+        }
+    }
+
+    private func refreshRecordCacheUsingCurrentToken() async throws {
         var nextChangeToken = zoneChangeToken
         var moreComing = true
 
@@ -796,6 +806,16 @@ private final class BackgroundCloudAgent {
         }
 
         zoneChangeToken = nextChangeToken
+    }
+
+    private func resetRecordCache() {
+        cachedRecordsByType = [:]
+        zoneChangeToken = nil
+    }
+
+    private func isChangeTokenExpired(_ error: Error) -> Bool {
+        guard let cloudError = error as? CKError else { return false }
+        return cloudError.code == .changeTokenExpired
     }
 
     private func cache(_ record: CKRecord) {
