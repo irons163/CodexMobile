@@ -7,11 +7,38 @@ enum CodexHelperServiceDefinition {
     static let machServiceName = "com.phil.CodexMacHelper"
 }
 
+enum CodexHelperServiceState: Equatable {
+    case notRegistered
+    case enabled
+    case requiresApproval
+    case bundledNeedsRegister
+    case notFound
+    case unknown
+
+    var title: String {
+        switch self {
+        case .notRegistered:
+            "Not Registered"
+        case .enabled:
+            "Enabled"
+        case .requiresApproval:
+            "Requires Approval"
+        case .bundledNeedsRegister:
+            "Bundled, Needs Register"
+        case .notFound:
+            "Not Found"
+        case .unknown:
+            "Unknown"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class CodexHelperServiceController {
     private let service = SMAppService.agent(plistName: CodexHelperServiceDefinition.plistName)
 
+    private(set) var state = CodexHelperServiceState.unknown
     private(set) var statusText = "Unknown"
     private(set) var statusDetail: String?
     private(set) var lastMessage: String?
@@ -23,8 +50,10 @@ final class CodexHelperServiceController {
     func refresh() {
         let status = service.status
         let plistExists = Self.bundledPlistExists()
-        statusText = Self.describe(status, bundledPlistExists: plistExists)
-        statusDetail = Self.detail(for: status, bundledPlistExists: plistExists)
+        let state = Self.describeState(status, bundledPlistExists: plistExists)
+        self.state = state
+        statusText = state.title
+        statusDetail = Self.detail(for: state)
     }
 
     func register() {
@@ -56,24 +85,24 @@ final class CodexHelperServiceController {
         return FileManager.default.fileExists(atPath: plistURL.path)
     }
 
-    private static func describe(_ status: SMAppService.Status, bundledPlistExists: Bool) -> String {
+    private static func describeState(_ status: SMAppService.Status, bundledPlistExists: Bool) -> CodexHelperServiceState {
         switch status {
         case .notRegistered:
-            "Not Registered"
+            .notRegistered
         case .enabled:
-            "Enabled"
+            .enabled
         case .requiresApproval:
-            "Requires Approval"
+            .requiresApproval
         case .notFound:
-            bundledPlistExists ? "Bundled, Needs Register" : "Not Found"
+            bundledPlistExists ? .bundledNeedsRegister : .notFound
         @unknown default:
-            "Unknown"
+            .unknown
         }
     }
 
-    private static func detail(for status: SMAppService.Status, bundledPlistExists: Bool) -> String? {
-        switch status {
-        case .notFound where bundledPlistExists:
+    private static func detail(for state: CodexHelperServiceState) -> String? {
+        switch state {
+        case .bundledNeedsRegister:
             "The LaunchAgent plist is inside the app bundle, but macOS has not registered this helper yet."
         case .notFound:
             "The bundled LaunchAgent plist is missing from Contents/Library/LaunchAgents."

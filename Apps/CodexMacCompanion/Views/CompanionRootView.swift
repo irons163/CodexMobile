@@ -104,7 +104,7 @@ struct CompanionRootView: View {
                     executorConfiguration
                 }
                 agent = createdAgent
-                if helperService.statusText != "Enabled" {
+                if helperService.state != .enabled {
                     createdAgent.start()
                 }
             }
@@ -356,22 +356,22 @@ struct CompanionRootView: View {
         if agent?.isRunning == true {
             return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Active.", state: .success)
         }
-        if helperService.statusText == "Enabled" {
+        if helperService.state == .enabled {
             return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Idle; background helper is enabled.", state: .success)
         }
         return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Idle.", state: .warning)
     }
 
     private var helperPreflightCheck: CompanionPreflightCheck {
-        switch helperService.statusText {
-        case "Enabled":
+        switch helperService.state {
+        case .enabled:
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: "Enabled.", state: .success)
-        case "Requires Approval":
+        case .requiresApproval:
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: .warning)
-        case "Bundled, Needs Register", "Not Registered":
+        case .bundledNeedsRegister, .notRegistered:
             let state: CompanionPreflightState = executorConfiguration.executionMode == .codexCLI ? .failure : .warning
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: state)
-        default:
+        case .notFound, .unknown:
             return CompanionPreflightCheck(id: "helper", title: "Background helper", detail: helperService.statusDetail ?? helperService.statusText, state: .failure)
         }
     }
