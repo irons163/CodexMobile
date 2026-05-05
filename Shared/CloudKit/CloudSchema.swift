@@ -52,6 +52,9 @@ enum CloudSchema {
         static let fullTranscriptChunkCount = "fullTranscriptChunkCount"
         static let fullTranscriptSyncedAt = "fullTranscriptSyncedAt"
         static let deviceIDs = "deviceIDs"
+        static let taskIDs = "taskIDs"
+        static let eventIDs = "eventIDs"
+        static let approvalIDs = "approvalIDs"
         static let sessionIDs = "sessionIDs"
     }
 

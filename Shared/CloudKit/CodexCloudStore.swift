@@ -173,7 +173,24 @@ extension CKAccountStatus {
 final class CodexCloudStore {
     private static let recordFetchTimeoutSeconds = 15
     private static let relayRefreshPageLimit = 25
+    private static let relayIndexLimit = 2_000
     private static let historyIndexLimit = 5_000
+
+    private struct RelayIndexSnapshot {
+        var deviceIDs: [String] = []
+        var taskIDs: [String] = []
+        var eventIDs: [String] = []
+        var approvalIDs: [String] = []
+
+        static let empty = RelayIndexSnapshot()
+    }
+
+    private struct IndexedRelayRecords {
+        var devices: [CodexDevice] = []
+        var tasks: [CodexTask] = []
+        var events: [CodexTaskEvent] = []
+        var approvals: [CodexApproval] = []
+    }
 
     private(set) var devices: [CodexDevice] = []
     private(set) var tasks: [CodexTask] = []
@@ -344,6 +361,8 @@ final class CodexCloudStore {
 
         do {
             _ = try await database.save(task.makeRecord())
+            upsertLocalTask(task)
+            try await updateRelayIndex(taskIDs: [task.id])
             try await appendEvent(taskID: task.id, kind: .status, message: "Task queued for Mac companion.")
             try await refreshAll(includeHistory: false)
         } catch {
@@ -563,16 +582,20 @@ final class CodexCloudStore {
         let recordID = CKRecord.ID(recordName: taskID, zoneID: CloudSchema.zoneID)
         let record = try await database.record(for: recordID)
         let updatedAt = Date()
-        guard try await saveTaskStatus(
+        guard let savedRecord = try await saveTaskStatus(
             record,
             status: status,
             updatedAt: updatedAt,
             onlyIfCurrent: currentStatuses
-        ) != nil else {
+        ) else {
             try await refreshAll(includeHistory: false)
             return false
         }
 
+        if let updatedTask = try? CodexTask(record: savedRecord) {
+            upsertLocalTask(updatedTask)
+        }
+        try await updateRelayIndex(taskIDs: [taskID])
         try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
         try await refreshAll(includeHistory: false)
         return true
@@ -597,6 +620,7 @@ final class CodexCloudStore {
         _ = try await database.save(event.makeRecord())
         events.append(event)
         events.sort { ($0.taskID, $0.sequence) < ($1.taskID, $1.sequence) }
+        try await updateRelayIndex(eventIDs: [event.id])
         return event
     }
 
@@ -705,6 +729,7 @@ final class CodexCloudStore {
         }
 
         upsertLocalApproval(approval)
+        try await updateRelayIndex(approvalIDs: [approval.id])
 
         if approval.status == .pending,
            let task = tasks.first(where: { $0.id == taskID }),
@@ -747,6 +772,7 @@ final class CodexCloudStore {
         if let approval = try? CodexApproval(record: savedRecord) {
             upsertLocalApproval(approval)
         }
+        try await updateRelayIndex(approvalIDs: [approvalID])
 
         try await appendEvent(
             taskID: taskID,
@@ -965,10 +991,15 @@ final class CodexCloudStore {
         }
         applyDevice(record)
         _ = try await saveRecordHandlingServerChange(record, applying: applyDevice)
-        try await updateDeviceIndex(deviceID: device.id)
+        try await updateRelayIndex(deviceIDs: [device.id])
     }
 
-    private func updateDeviceIndex(deviceID: String) async throws {
+    private func updateRelayIndex(
+        deviceIDs newDeviceIDs: [String] = [],
+        taskIDs newTaskIDs: [String] = [],
+        eventIDs newEventIDs: [String] = [],
+        approvalIDs newApprovalIDs: [String] = []
+    ) async throws {
         let recordID = CKRecord.ID(recordName: CloudSchema.RecordName.deviceIndex, zoneID: CloudSchema.zoneID)
         let record: CKRecord
         do {
@@ -982,15 +1013,36 @@ final class CodexCloudStore {
         }
 
         let applyIndex: (CKRecord) -> Void = { record in
-            var deviceIDs = record[CloudSchema.Field.deviceIDs] as? [String] ?? []
-            if !deviceIDs.contains(deviceID) {
-                deviceIDs.append(deviceID)
+            if !newDeviceIDs.isEmpty {
+                let existingIDs = record[CloudSchema.Field.deviceIDs] as? [String] ?? []
+                record[CloudSchema.Field.deviceIDs] = Self.appendingUniqueIDs(newDeviceIDs, to: existingIDs) as CKRecordValue
             }
-            record[CloudSchema.Field.deviceIDs] = deviceIDs as CKRecordValue
+            if !newTaskIDs.isEmpty {
+                let existingIDs = record[CloudSchema.Field.taskIDs] as? [String] ?? []
+                record[CloudSchema.Field.taskIDs] = Self.appendingUniqueIDs(newTaskIDs, to: existingIDs) as CKRecordValue
+            }
+            if !newEventIDs.isEmpty {
+                let existingIDs = record[CloudSchema.Field.eventIDs] as? [String] ?? []
+                record[CloudSchema.Field.eventIDs] = Self.appendingUniqueIDs(newEventIDs, to: existingIDs) as CKRecordValue
+            }
+            if !newApprovalIDs.isEmpty {
+                let existingIDs = record[CloudSchema.Field.approvalIDs] as? [String] ?? []
+                record[CloudSchema.Field.approvalIDs] = Self.appendingUniqueIDs(newApprovalIDs, to: existingIDs) as CKRecordValue
+            }
             record[CloudSchema.Field.updatedAt] = Date() as CKRecordValue
         }
         applyIndex(record)
         _ = try await saveRecordHandlingServerChange(record, applying: applyIndex)
+    }
+
+    private static func appendingUniqueIDs(_ newIDs: [String], to existingIDs: [String]) -> [String] {
+        var mergedIDs: [String] = []
+        var seenIDs = Set<String>()
+        for id in existingIDs + newIDs where !id.isEmpty && seenIDs.insert(id).inserted {
+            mergedIDs.append(id)
+        }
+        guard mergedIDs.count > relayIndexLimit else { return mergedIDs }
+        return Array(mergedIDs.suffix(relayIndexLimit))
     }
 
     private func saveRecordHandlingServerChange(_ record: CKRecord, applying changes: (CKRecord) -> Void) async throws -> CKRecord {
@@ -1105,12 +1157,11 @@ final class CodexCloudStore {
         let record = try await database.record(for: recordID)
         let savedRecord = try await saveTaskStatusIfCancellable(record, status: status)
 
-        if let updatedTask = try? CodexTask(record: savedRecord),
-           let index = tasks.firstIndex(where: { $0.id == updatedTask.id }) {
-            tasks[index] = updatedTask
-            tasks.sort { $0.updatedAt > $1.updatedAt }
+        if let updatedTask = try? CodexTask(record: savedRecord) {
+            upsertLocalTask(updatedTask)
         }
 
+        try await updateRelayIndex(taskIDs: [taskID])
         try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
         try await refreshAll(includeHistory: false)
     }
@@ -1317,13 +1368,24 @@ final class CodexCloudStore {
             maxPages: Self.relayRefreshPageLimit
         )
         let scannedDevices = records.compactMap { try? CodexDevice(record: $0) }
-        let indexedDevices = try await fetchIndexedDevices()
+        let scannedTasks = records.compactMap { try? CodexTask(record: $0) }
+        let scannedEvents = records.compactMap { try? CodexTaskEvent(record: $0) }
+        let scannedApprovals = records.compactMap { try? CodexApproval(record: $0) }
+        let relayIndex = try await fetchRelayIndexSnapshot()
+        let indexedRecords = try await fetchIndexedRelayRecords(from: relayIndex)
+        try? await backfillRelayIndexIfNeeded(
+            scannedDevices: scannedDevices,
+            scannedTasks: scannedTasks,
+            scannedEvents: scannedEvents,
+            scannedApprovals: scannedApprovals,
+            index: relayIndex
+        )
 
         return (
-            devices: mergeDevices(scannedDevices + indexedDevices + [currentDevice]),
-            tasks: records.compactMap { try? CodexTask(record: $0) },
-            events: records.compactMap { try? CodexTaskEvent(record: $0) },
-            approvals: records.compactMap { try? CodexApproval(record: $0) }
+            devices: mergeDevices(scannedDevices + indexedRecords.devices + [currentDevice]),
+            tasks: mergeTasks(scannedTasks + indexedRecords.tasks),
+            events: mergeEvents(scannedEvents + indexedRecords.events),
+            approvals: mergeApprovals(scannedApprovals + indexedRecords.approvals)
         )
     }
 
@@ -1360,37 +1422,88 @@ final class CodexCloudStore {
         ]
     }
 
-    private func fetchIndexedDevices() async throws -> [CodexDevice] {
+    private func fetchRelayIndexSnapshot() async throws -> RelayIndexSnapshot {
         let recordID = CKRecord.ID(recordName: CloudSchema.RecordName.deviceIndex, zoneID: CloudSchema.zoneID)
         let record: CKRecord
         do {
             record = try await database.record(for: recordID)
         } catch {
             if let cloudError = error as? CKError, cloudError.code == .unknownItem {
-                return []
+                return .empty
             }
             throw error
         }
 
-        guard let deviceIDs = record[CloudSchema.Field.deviceIDs] as? [String],
-              !deviceIDs.isEmpty else {
-            return []
+        return RelayIndexSnapshot(
+            deviceIDs: record[CloudSchema.Field.deviceIDs] as? [String] ?? [],
+            taskIDs: record[CloudSchema.Field.taskIDs] as? [String] ?? [],
+            eventIDs: record[CloudSchema.Field.eventIDs] as? [String] ?? [],
+            approvalIDs: record[CloudSchema.Field.approvalIDs] as? [String] ?? []
+        )
+    }
+
+    private func fetchIndexedRelayRecords(from index: RelayIndexSnapshot) async throws -> IndexedRelayRecords {
+        IndexedRelayRecords(
+            devices: try await fetchIndexedRecords(recordNames: index.deviceIDs) { try CodexDevice(record: $0) },
+            tasks: try await fetchIndexedRecords(recordNames: index.taskIDs) { try CodexTask(record: $0) },
+            events: try await fetchIndexedRecords(recordNames: index.eventIDs) { try CodexTaskEvent(record: $0) },
+            approvals: try await fetchIndexedRecords(recordNames: index.approvalIDs) { try CodexApproval(record: $0) }
+        )
+    }
+
+    private func fetchIndexedRecords<T>(
+        recordNames: [String],
+        decode: (CKRecord) throws -> T
+    ) async throws -> [T] {
+        let uniqueRecordNames = Self.appendingUniqueIDs(recordNames, to: [])
+        guard !uniqueRecordNames.isEmpty else { return [] }
+
+        let batchSize = 200
+        var decodedRecords: [T] = []
+        for startIndex in stride(from: uniqueRecordNames.startIndex, to: uniqueRecordNames.endIndex, by: batchSize) {
+            let endIndex = min(startIndex + batchSize, uniqueRecordNames.endIndex)
+            let recordIDs = uniqueRecordNames[startIndex..<endIndex].map {
+                CKRecord.ID(recordName: $0, zoneID: CloudSchema.zoneID)
+            }
+            let results = try await database.records(for: recordIDs)
+            for recordID in recordIDs {
+                guard let result = results[recordID],
+                      case .success(let record) = result,
+                      let decodedRecord = try? decode(record) else {
+                    continue
+                }
+                decodedRecords.append(decodedRecord)
+            }
+        }
+        return decodedRecords
+    }
+
+    private func backfillRelayIndexIfNeeded(
+        scannedDevices: [CodexDevice],
+        scannedTasks: [CodexTask],
+        scannedEvents: [CodexTaskEvent],
+        scannedApprovals: [CodexApproval],
+        index: RelayIndexSnapshot
+    ) async throws {
+        let indexedDeviceIDs = Set(index.deviceIDs)
+        let indexedTaskIDs = Set(index.taskIDs)
+        let indexedEventIDs = Set(index.eventIDs)
+        let indexedApprovalIDs = Set(index.approvalIDs)
+
+        let missingDeviceIDs = scannedDevices.map(\.id).filter { !indexedDeviceIDs.contains($0) }
+        let missingTaskIDs = scannedTasks.map(\.id).filter { !indexedTaskIDs.contains($0) }
+        let missingEventIDs = scannedEvents.map(\.id).filter { !indexedEventIDs.contains($0) }
+        let missingApprovalIDs = scannedApprovals.map(\.id).filter { !indexedApprovalIDs.contains($0) }
+        guard !missingDeviceIDs.isEmpty || !missingTaskIDs.isEmpty || !missingEventIDs.isEmpty || !missingApprovalIDs.isEmpty else {
+            return
         }
 
-        var devices: [CodexDevice] = []
-        let recordIDs = deviceIDs.map {
-            CKRecord.ID(recordName: $0, zoneID: CloudSchema.zoneID)
-        }
-        let results = try await database.records(for: recordIDs)
-        for recordID in recordIDs {
-            guard let result = results[recordID],
-                  case .success(let record) = result,
-                  let device = try? CodexDevice(record: record) else {
-                continue
-            }
-            devices.append(device)
-        }
-        return devices
+        try await updateRelayIndex(
+            deviceIDs: missingDeviceIDs,
+            taskIDs: missingTaskIDs,
+            eventIDs: missingEventIDs,
+            approvalIDs: missingApprovalIDs
+        )
     }
 
     private func mergeDevices(_ devices: [CodexDevice]) -> [CodexDevice] {
@@ -1405,6 +1518,50 @@ final class CodexCloudStore {
             }
         }
         return devicesByID.values.sorted { $0.lastSeenAt > $1.lastSeenAt }
+    }
+
+    private func mergeTasks(_ tasks: [CodexTask]) -> [CodexTask] {
+        var tasksByID: [CodexTask.ID: CodexTask] = [:]
+        for task in tasks {
+            guard let existingTask = tasksByID[task.id] else {
+                tasksByID[task.id] = task
+                continue
+            }
+            if task.updatedAt > existingTask.updatedAt {
+                tasksByID[task.id] = task
+            }
+        }
+        return tasksByID.values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func mergeEvents(_ events: [CodexTaskEvent]) -> [CodexTaskEvent] {
+        var eventsByID: [CodexTaskEvent.ID: CodexTaskEvent] = [:]
+        for event in events {
+            eventsByID[event.id] = event
+        }
+        return eventsByID.values.sorted { first, second in
+            if first.taskID == second.taskID {
+                if first.sequence == second.sequence {
+                    return first.createdAt < second.createdAt
+                }
+                return first.sequence < second.sequence
+            }
+            return first.taskID < second.taskID
+        }
+    }
+
+    private func mergeApprovals(_ approvals: [CodexApproval]) -> [CodexApproval] {
+        var approvalsByID: [CodexApproval.ID: CodexApproval] = [:]
+        for approval in approvals {
+            guard let existingApproval = approvalsByID[approval.id] else {
+                approvalsByID[approval.id] = approval
+                continue
+            }
+            if approval.updatedAt > existingApproval.updatedAt {
+                approvalsByID[approval.id] = approval
+            }
+        }
+        return approvalsByID.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func fetchHistorySessions() async throws -> [CodexHistorySession] {
