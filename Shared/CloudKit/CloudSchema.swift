@@ -12,6 +12,7 @@ enum CloudSchema {
         static let task = "Task"
         static let taskEvent = "TaskEvent"
         static let approval = "Approval"
+        static let historyIndex = "HistoryIndex"
         static let historySession = "HistorySession"
         static let historyTranscriptChunk = "HistoryTranscriptChunk"
     }
@@ -49,5 +50,10 @@ enum CloudSchema {
         static let fullTranscriptItemCount = "fullTranscriptItemCount"
         static let fullTranscriptChunkCount = "fullTranscriptChunkCount"
         static let fullTranscriptSyncedAt = "fullTranscriptSyncedAt"
+        static let sessionIDs = "sessionIDs"
+    }
+
+    enum RecordName {
+        static let historyIndex = "history-index"
     }
 }

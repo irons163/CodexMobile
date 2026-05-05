@@ -59,7 +59,7 @@ enum CloudAccountAvailabilityError: Error, LocalizedError {
     }
 }
 
-enum CloudKitOperationTimeoutError: Error, LocalizedError {
+enum CloudKitOperationTimeoutError: Error, LocalizedError, Sendable {
     case timedOut(operation: String, seconds: Int)
 
     var errorDescription: String? {
@@ -67,6 +67,77 @@ enum CloudKitOperationTimeoutError: Error, LocalizedError {
         case .timedOut(let operation, let seconds):
             "\(operation) timed out after \(seconds) seconds."
         }
+    }
+}
+
+enum CloudKitRecordFetchError: Error, LocalizedError, Sendable {
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .failed(let message):
+            message
+        }
+    }
+}
+
+private struct CloudRecordZoneChangesPage: @unchecked Sendable {
+    var modificationResultsByID: [CKRecord.ID: Result<CKDatabase.RecordZoneChange.Modification, any Error>]
+    var deletions: [CKDatabase.RecordZoneChange.Deletion]
+    var changeToken: CKServerChangeToken
+    var moreComing: Bool
+}
+
+private final class CloudKitTimeoutRace<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didResume = false
+
+    var operationTask: Task<Void, Never>?
+    var timeoutTask: Task<Void, Never>?
+
+    func resumeSuccess(
+        _ value: T,
+        continuation: CheckedContinuation<T, any Error>
+    ) {
+        lock.lock()
+        guard !didResume else {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        let operationTask = operationTask
+        let timeoutTask = timeoutTask
+        lock.unlock()
+
+        operationTask?.cancel()
+        timeoutTask?.cancel()
+        continuation.resume(returning: value)
+    }
+
+    func resumeFailure(
+        _ error: any Error,
+        continuation: CheckedContinuation<T, any Error>
+    ) {
+        resumeFailure(message: error.localizedDescription, continuation: continuation)
+    }
+
+    func resumeFailure(
+        message: String,
+        continuation: CheckedContinuation<T, any Error>
+    ) {
+        lock.lock()
+        guard !didResume else {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        let operationTask = operationTask
+        let timeoutTask = timeoutTask
+        lock.unlock()
+
+        operationTask?.cancel()
+        timeoutTask?.cancel()
+        continuation.resume(throwing: CloudKitRecordFetchError.failed(message))
     }
 }
 
@@ -100,6 +171,10 @@ extension CKAccountStatus {
 @MainActor
 @Observable
 final class CodexCloudStore {
+    private static let recordFetchTimeoutSeconds = 15
+    private static let relayRefreshPageLimit = 25
+    private static let historyIndexLimit = 5_000
+
     private(set) var devices: [CodexDevice] = []
     private(set) var tasks: [CodexTask] = []
     private(set) var events: [CodexTaskEvent] = []
@@ -171,17 +246,15 @@ final class CodexCloudStore {
         beginSyncDisplay(timeout: includeHistory ? .seconds(15) : .seconds(8))
         defer { endSyncDisplay() }
 
-        async let fetchedDevices = fetchDevices()
-        async let fetchedTasks = fetchTasks()
-        async let fetchedEvents = fetchEvents()
-        async let fetchedApprovals = fetchApprovals()
-        async let fetchedHistory = fetchHistorySessionsIfNeeded(includeHistory)
+        let records = try await fetchRelayRecords()
 
-        devices = try await fetchedDevices.sorted { $0.lastSeenAt > $1.lastSeenAt }
-        tasks = try await fetchedTasks.sorted { $0.updatedAt > $1.updatedAt }
-        events = try await fetchedEvents.sorted { ($0.taskID, $0.sequence) < ($1.taskID, $1.sequence) }
-        approvals = try await fetchedApprovals.sorted { $0.updatedAt > $1.updatedAt }
-        historySessions = try await fetchedHistory.sorted { $0.updatedAt > $1.updatedAt }
+        devices = records.devices.sorted { $0.lastSeenAt > $1.lastSeenAt }
+        tasks = records.tasks.sorted { $0.updatedAt > $1.updatedAt }
+        events = records.events.sorted { ($0.taskID, $0.sequence) < ($1.taskID, $1.sequence) }
+        approvals = records.approvals.sorted { $0.updatedAt > $1.updatedAt }
+        if includeHistory {
+            historySessions = try await fetchHistorySessions().sorted { $0.updatedAt > $1.updatedAt }
+        }
         lastErrorMessage = nil
         statusMessage = nil
         recordSyncSuccess(operation: "Refresh", includeHistory: includeHistory)
@@ -332,6 +405,7 @@ final class CodexCloudStore {
         }
 
         mergeHistorySessions(sessionsWithSummaries)
+        try await updateHistoryIndex()
         lastErrorMessage = nil
         recordSyncSuccess(operation: "History upload", includeHistory: true)
     }
@@ -803,6 +877,35 @@ final class CodexCloudStore {
         "approval-\(taskID)"
     }
 
+    private func updateHistoryIndex() async throws {
+        guard backendMode == .cloudKit else { return }
+
+        let sessionIDs = historySessions
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(Self.historyIndexLimit)
+            .map(\.id)
+
+        let recordID = CKRecord.ID(recordName: CloudSchema.RecordName.historyIndex, zoneID: CloudSchema.zoneID)
+        let record: CKRecord
+        do {
+            record = try await database.record(for: recordID)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                record = CKRecord(recordType: CloudSchema.RecordType.historyIndex, recordID: recordID)
+            } else {
+                throw error
+            }
+        }
+
+        let now = Date()
+        let applyIndex: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.sessionIDs] = sessionIDs as CKRecordValue
+            record[CloudSchema.Field.updatedAt] = now as CKRecordValue
+        }
+        applyIndex(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyIndex)
+    }
+
     private func prepareCloudKit() async throws {
         _ = try? await database.save(CKRecordZone(zoneID: CloudSchema.zoneID))
 
@@ -1168,29 +1271,109 @@ final class CodexCloudStore {
         tasks.first { $0.id == taskID }?.status
     }
 
-    private func fetchDevices() async throws -> [CodexDevice] {
-        try await fetchRecords(recordType: CloudSchema.RecordType.device).compactMap { try? CodexDevice(record: $0) }
+    private func fetchRelayRecords() async throws -> (
+        devices: [CodexDevice],
+        tasks: [CodexTask],
+        events: [CodexTaskEvent],
+        approvals: [CodexApproval]
+    ) {
+        let recordTypes: Set<String> = [
+            CloudSchema.RecordType.device,
+            CloudSchema.RecordType.task,
+            CloudSchema.RecordType.taskEvent,
+            CloudSchema.RecordType.approval
+        ]
+
+        let records = try await fetchRecords(
+            recordTypes: recordTypes,
+            desiredKeys: Self.relayRefreshDesiredKeys,
+            resultsLimit: 1_000,
+            maxPages: Self.relayRefreshPageLimit
+        )
+
+        return (
+            devices: records.compactMap { try? CodexDevice(record: $0) },
+            tasks: records.compactMap { try? CodexTask(record: $0) },
+            events: records.compactMap { try? CodexTaskEvent(record: $0) },
+            approvals: records.compactMap { try? CodexApproval(record: $0) }
+        )
     }
 
-    private func fetchTasks() async throws -> [CodexTask] {
-        try await fetchRecords(recordType: CloudSchema.RecordType.task).compactMap { try? CodexTask(record: $0) }
-    }
-
-    private func fetchEvents() async throws -> [CodexTaskEvent] {
-        try await fetchRecords(recordType: CloudSchema.RecordType.taskEvent).compactMap { try? CodexTaskEvent(record: $0) }
-    }
-
-    private func fetchApprovals() async throws -> [CodexApproval] {
-        try await fetchRecords(recordType: CloudSchema.RecordType.approval).compactMap { try? CodexApproval(record: $0) }
-    }
-
-    private func fetchHistorySessionsIfNeeded(_ includeHistory: Bool) async throws -> [CodexHistorySession] {
-        guard includeHistory else { return historySessions }
-        return try await fetchHistorySessions()
+    private static var relayRefreshDesiredKeys: [CKRecord.FieldKey] {
+        [
+            CloudSchema.Field.name,
+            CloudSchema.Field.role,
+            CloudSchema.Field.lastSeenAt,
+            CloudSchema.Field.capabilities,
+            CloudSchema.Field.targetDeviceID,
+            CloudSchema.Field.workspaceAlias,
+            CloudSchema.Field.prompt,
+            CloudSchema.Field.status,
+            CloudSchema.Field.createdAt,
+            CloudSchema.Field.updatedAt,
+            CloudSchema.Field.taskID,
+            CloudSchema.Field.sequence,
+            CloudSchema.Field.kind,
+            CloudSchema.Field.message,
+            CloudSchema.Field.command,
+            CloudSchema.Field.riskLevel,
+            CloudSchema.Field.executionMode,
+            CloudSchema.Field.codexPath,
+            CloudSchema.Field.workspaceRoot,
+            CloudSchema.Field.sandboxMode,
+            CloudSchema.Field.codexSessionID,
+            CloudSchema.Field.sourceDeviceID,
+            CloudSchema.Field.title,
+            CloudSchema.Field.model,
+            CloudSchema.Field.syncedAt,
+            CloudSchema.Field.fullTranscriptItemCount,
+            CloudSchema.Field.fullTranscriptChunkCount,
+            CloudSchema.Field.fullTranscriptSyncedAt
+        ]
     }
 
     private func fetchHistorySessions() async throws -> [CodexHistorySession] {
-        try await fetchRecords(recordType: CloudSchema.RecordType.historySession).compactMap { try? CodexHistorySession(record: $0) }
+        if let indexedSessions = try await fetchHistorySessionsFromIndex() {
+            return indexedSessions
+        }
+        return try await fetchRecords(recordType: CloudSchema.RecordType.historySession).compactMap { try? CodexHistorySession(record: $0) }
+    }
+
+    private func fetchHistorySessionsFromIndex() async throws -> [CodexHistorySession]? {
+        let recordID = CKRecord.ID(recordName: CloudSchema.RecordName.historyIndex, zoneID: CloudSchema.zoneID)
+        let record: CKRecord
+        do {
+            record = try await database.record(for: recordID)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return nil
+            }
+            throw error
+        }
+
+        guard let sessionIDs = record[CloudSchema.Field.sessionIDs] as? [String] else {
+            return nil
+        }
+        guard !sessionIDs.isEmpty else { return [] }
+
+        var sessions: [CodexHistorySession] = []
+        let batchSize = 200
+        for startIndex in stride(from: sessionIDs.startIndex, to: sessionIDs.endIndex, by: batchSize) {
+            let endIndex = min(startIndex + batchSize, sessionIDs.endIndex)
+            let recordIDs = sessionIDs[startIndex..<endIndex].map {
+                CKRecord.ID(recordName: $0, zoneID: CloudSchema.zoneID)
+            }
+            let results = try await database.records(for: recordIDs)
+            for recordID in recordIDs {
+                guard let result = results[recordID],
+                      case .success(let record) = result,
+                      let session = try? CodexHistorySession(record: record) else {
+                    continue
+                }
+                sessions.append(session)
+            }
+        }
+        return sessions
     }
 
 
@@ -1247,21 +1430,33 @@ final class CodexCloudStore {
     }
 
     private func fetchRecords(recordType: String) async throws -> [CKRecord] {
+        try await fetchRecords(recordTypes: [recordType], desiredKeys: nil, resultsLimit: 1_000, maxPages: nil)
+    }
+
+    private func fetchRecords(
+        recordTypes: Set<String>,
+        desiredKeys: [CKRecord.FieldKey]?,
+        resultsLimit: Int?,
+        maxPages: Int?
+    ) async throws -> [CKRecord] {
         var output: [CKRecord] = []
         var changeToken: CKServerChangeToken?
         var moreComing = true
+        var fetchedPages = 0
 
         while moreComing {
-            let page = try await database.recordZoneChanges(
-                inZoneWith: CloudSchema.zoneID,
+            let page = try await Self.recordZoneChangesPage(
+                database: database,
+                zoneID: CloudSchema.zoneID,
                 since: changeToken,
-                desiredKeys: nil,
-                resultsLimit: 200
+                desiredKeys: desiredKeys,
+                resultsLimit: resultsLimit,
+                timeoutSeconds: Self.recordFetchTimeoutSeconds
             )
 
             output.append(contentsOf: page.modificationResultsByID.compactMap { result in
                 guard let modification = try? result.value.get(),
-                      modification.record.recordType == recordType else {
+                      recordTypes.contains(modification.record.recordType) else {
                     return nil
                 }
                 return modification.record
@@ -1269,9 +1464,60 @@ final class CodexCloudStore {
 
             changeToken = page.changeToken
             moreComing = page.moreComing
+            fetchedPages += 1
+
+            if let maxPages, fetchedPages >= maxPages, moreComing {
+                break
+            }
         }
 
         return output
+    }
+
+    private static func recordZoneChangesPage(
+        database: CKDatabase,
+        zoneID: CKRecordZone.ID,
+        since changeToken: CKServerChangeToken?,
+        desiredKeys: [CKRecord.FieldKey]?,
+        resultsLimit: Int?,
+        timeoutSeconds: Int
+    ) async throws -> CloudRecordZoneChangesPage {
+        try await withCheckedThrowingContinuation { continuation in
+            let race = CloudKitTimeoutRace<CloudRecordZoneChangesPage>()
+            race.operationTask = Task {
+                do {
+                    let page = try await database.recordZoneChanges(
+                        inZoneWith: zoneID,
+                        since: changeToken,
+                        desiredKeys: desiredKeys,
+                        resultsLimit: resultsLimit
+                    )
+                    race.resumeSuccess(
+                        CloudRecordZoneChangesPage(
+                            modificationResultsByID: page.modificationResultsByID,
+                            deletions: page.deletions,
+                            changeToken: page.changeToken,
+                            moreComing: page.moreComing
+                        ),
+                        continuation: continuation
+                    )
+                } catch {
+                    race.resumeFailure(error, continuation: continuation)
+                }
+            }
+
+            race.timeoutTask = Task {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                let timeoutError = CloudKitOperationTimeoutError.timedOut(
+                    operation: "CloudKit record fetch",
+                    seconds: timeoutSeconds
+                )
+                race.resumeFailure(
+                    message: timeoutError.localizedDescription,
+                    continuation: continuation
+                )
+            }
+        }
     }
 
     private func recordSyncSuccess(operation: String, includeHistory: Bool) {
@@ -1331,4 +1577,5 @@ final class CodexCloudStore {
         )
         #endif
     }
+
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct MobileRootView: View {
     var store: CodexCloudStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedSidebarItem: SidebarItem?
     @State private var isShowingComposer = false
@@ -47,12 +48,16 @@ struct MobileRootView: View {
         store.historySessions.compactMap(\.fullTranscriptSyncedAt).max()
     }
 
+    private var shouldShowDefaultDetailSelection: Bool {
+        horizontalSizeClass == .regular
+    }
+
     private var selectedTask: CodexTask? {
         if case .task(let id) = selectedSidebarItem {
             return store.tasks.first { $0.id == id }
         }
 
-        if selectedSidebarItem == nil {
+        if selectedSidebarItem == nil, shouldShowDefaultDetailSelection {
             return store.tasks.first
         }
 
@@ -64,7 +69,7 @@ struct MobileRootView: View {
             return store.historySessions.first { $0.id == id }
         }
 
-        if selectedSidebarItem == nil, store.tasks.isEmpty {
+        if selectedSidebarItem == nil, shouldShowDefaultDetailSelection, store.tasks.isEmpty {
             return filteredHistorySessions.first
         }
 
@@ -163,23 +168,6 @@ struct MobileRootView: View {
             }
 
             Section {
-                if store.tasks.isEmpty {
-                    EmptyTasksCard {
-                        showComposer()
-                    }
-                    .listCardRow()
-                } else {
-                    ForEach(store.tasks) { task in
-                        TaskRow(task: task)
-                            .tag(SidebarItem.task(task.id))
-                            .listCardRow()
-                    }
-                }
-            } header: {
-                SectionHeader(title: "Tasks", count: store.tasks.count)
-            }
-
-            Section {
                 if store.historySessions.isEmpty {
                     EmptyHistoryCard()
                         .listCardRow()
@@ -205,6 +193,23 @@ struct MobileRootView: View {
                 }
             } header: {
                 SectionHeader(title: "Mac Codex History", count: filteredHistorySessions.count)
+            }
+
+            Section {
+                if store.tasks.isEmpty {
+                    EmptyTasksCard {
+                        showComposer()
+                    }
+                    .listCardRow()
+                } else {
+                    ForEach(store.tasks) { task in
+                        TaskRow(task: task)
+                            .tag(SidebarItem.task(task.id))
+                            .listCardRow()
+                    }
+                }
+            } header: {
+                SectionHeader(title: "Tasks", count: store.tasks.count)
             }
 
             Section {
