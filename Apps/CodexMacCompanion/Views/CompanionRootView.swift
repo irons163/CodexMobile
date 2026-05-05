@@ -46,6 +46,10 @@ struct CompanionRootView: View {
         TranscriptImportScope(rawValue: transcriptImportScopeRaw) ?? .recent7Days
     }
 
+    private var isHistoryImportDisabled: Bool {
+        historyImportState.isImporting || transcriptImportState.isImporting
+    }
+
     private var preflightChecks: [CompanionPreflightCheck] {
         [
             cloudKitPreflightCheck,
@@ -457,20 +461,30 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Mac Codex History", systemImage: "clock.arrow.circlepath")
                         .font(.headline)
-                    Text("Imports local Codex session metadata into your private CloudKit zone: title, workspace, model, and timestamps. Use transcript import below only when you want readable conversation text copied to private CloudKit.")
+                    Text("Imports recent readable Codex transcripts into your private CloudKit zone so iPhone and iPad history is useful immediately. Metadata-only import is available when you want a lightweight index.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
-                Button {
-                    importCodexHistory()
-                } label: {
-                    Label("Import Metadata", systemImage: "square.and.arrow.up")
+                VStack(alignment: .trailing, spacing: 8) {
+                    Button {
+                        importRecentFullTranscripts()
+                    } label: {
+                        Label("Import Recent Full Text", systemImage: "text.bubble.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isHistoryImportDisabled)
+
+                    Button {
+                        importCodexHistory()
+                    } label: {
+                        Label("Metadata Only", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isHistoryImportDisabled)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(historyImportState.isImporting)
             }
 
             switch historyImportState {
@@ -544,7 +558,7 @@ struct CompanionRootView: View {
             Label("Full Transcript", systemImage: "text.bubble")
                 .font(.subheadline.weight(.semibold))
 
-            Text("Metadata sync is the default privacy boundary. Pick one session when you explicitly want the readable user/Codex/tool transcript available on iPhone and iPad.")
+            Text("Full transcript import copies readable user/Codex/tool messages to private CloudKit. Pick one session or bulk import a recent range.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -600,7 +614,7 @@ struct CompanionRootView: View {
 
             switch transcriptImportState {
             case .idle:
-                Text("Full transcript import is explicit. Selected import ignores the range; bulk import uses \(transcriptImportScope.title).")
+                Text("The primary history button imports recent 30 days of full text. Selected import ignores the range; bulk import uses \(transcriptImportScope.title).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .cancelling:
@@ -752,10 +766,18 @@ struct CompanionRootView: View {
     }
 
     private func importAllFullTranscripts() {
+        importFullTranscripts(scope: transcriptImportScope)
+    }
+
+    private func importRecentFullTranscripts() {
+        importFullTranscripts(scope: .recent30Days)
+    }
+
+    private func importFullTranscripts(scope: TranscriptImportScope) {
         failedTranscriptImports = []
         transcriptImportState = .preparingAll
         let sourceDeviceID = store.currentDeviceID
-        let scope = transcriptImportScope
+        transcriptImportScopeRaw = scope.rawValue
 
         transcriptImportTask?.cancel()
         transcriptImportTask = Task {

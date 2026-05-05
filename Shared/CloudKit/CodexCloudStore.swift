@@ -175,6 +175,7 @@ final class CodexCloudStore {
     private static let relayRefreshPageLimit = 25
     private static let relayIndexLimit = 2_000
     private static let historyIndexLimit = 5_000
+    private static let historyIndexRepairThreshold = 100
     private static let historySessionsCacheKey = "CodexCloudStore.historySessions.v1"
 
     private struct RelayIndexSnapshot {
@@ -213,6 +214,8 @@ final class CodexCloudStore {
     @ObservationIgnored private let database: CKDatabase
     @ObservationIgnored private var syncDisplayTask: Task<Void, Never>?
     @ObservationIgnored private var syncDisplayGeneration = UUID()
+    @ObservationIgnored private var decodedTranscriptItemsBySessionID: [CodexHistorySession.ID: [CodexHistoryTranscriptItem]] = [:]
+    @ObservationIgnored private var shouldBackfillHistoryIndexAfterFetch = false
 
     init(role: DeviceRole) {
         self.role = role
@@ -283,6 +286,10 @@ final class CodexCloudStore {
         if includeHistory {
             historySessions = try await fetchHistorySessions().sorted { $0.updatedAt > $1.updatedAt }
             cacheHistorySessions()
+            if shouldBackfillHistoryIndexAfterFetch {
+                shouldBackfillHistoryIndexAfterFetch = false
+                try? await updateHistoryIndex()
+            }
         }
         lastErrorMessage = nil
         statusMessage = nil
@@ -443,18 +450,16 @@ final class CodexCloudStore {
 
 
     func transcriptItems(for sessionID: String) -> [CodexHistoryTranscriptItem] {
-        let decoder = JSONDecoder()
-        return historyTranscriptChunks
+        if let decodedItems = decodedTranscriptItemsBySessionID[sessionID] {
+            return decodedItems
+        }
+
+        let chunks = historyTranscriptChunks
             .filter { $0.sessionID == sessionID }
             .sorted { $0.chunkIndex < $1.chunkIndex }
-            .flatMap { chunk -> [CodexHistoryTranscriptItem] in
-                guard let data = chunk.text.data(using: .utf8),
-                      let items = try? decoder.decode([CodexHistoryTranscriptItem].self, from: data) else {
-                    return []
-                }
-                return items
-            }
-            .sorted { $0.sequence < $1.sequence }
+        let decodedItems = Self.decodeTranscriptItems(from: chunks)
+        decodedTranscriptItemsBySessionID[sessionID] = decodedItems
+        return decodedItems
     }
 
     @discardableResult
@@ -484,7 +489,10 @@ final class CodexCloudStore {
                 chunks = try await fetchHistoryTranscriptChunks(for: sessionID)
             }
 
-            mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+            let decodedItems = await Task.detached(priority: .userInitiated) {
+                Self.decodeTranscriptItems(from: chunks)
+            }.value
+            mergeHistoryTranscriptChunks(chunks, replacing: sessionID, decodedItems: decodedItems)
             lastErrorMessage = nil
             recordSyncSuccess(operation: "Transcript download", includeHistory: true)
             return true
@@ -501,7 +509,8 @@ final class CodexCloudStore {
         batchSize: Int = 50
     ) async throws {
         if backendMode == .simulatorDemo {
-            mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+            let decodedItems = Self.decodeTranscriptItems(from: chunks)
+            mergeHistoryTranscriptChunks(chunks, replacing: sessionID, decodedItems: decodedItems)
             try await updateHistoryTranscriptSummary(
                 sessionID: sessionID,
                 itemCount: chunks.reduce(0) { $0 + $1.itemCount },
@@ -549,7 +558,10 @@ final class CodexCloudStore {
             }
         }
 
-        mergeHistoryTranscriptChunks(chunks, replacing: sessionID)
+        let decodedItems = await Task.detached(priority: .userInitiated) {
+            Self.decodeTranscriptItems(from: chunks)
+        }.value
+        mergeHistoryTranscriptChunks(chunks, replacing: sessionID, decodedItems: decodedItems)
         try await updateHistoryTranscriptSummary(
             sessionID: sessionID,
             itemCount: chunks.reduce(0) { $0 + $1.itemCount },
@@ -861,7 +873,25 @@ final class CodexCloudStore {
     }
 
 
-    private func mergeHistoryTranscriptChunks(_ chunks: [CodexHistoryTranscriptChunk], replacing sessionID: String? = nil) {
+    nonisolated private static func decodeTranscriptItems(from chunks: [CodexHistoryTranscriptChunk]) -> [CodexHistoryTranscriptItem] {
+        let decoder = JSONDecoder()
+        return chunks
+            .sorted { $0.chunkIndex < $1.chunkIndex }
+            .flatMap { chunk -> [CodexHistoryTranscriptItem] in
+                guard let data = chunk.text.data(using: .utf8),
+                      let items = try? decoder.decode([CodexHistoryTranscriptItem].self, from: data) else {
+                    return []
+                }
+                return items
+            }
+            .sorted { $0.sequence < $1.sequence }
+    }
+
+    private func mergeHistoryTranscriptChunks(
+        _ chunks: [CodexHistoryTranscriptChunk],
+        replacing sessionID: String? = nil,
+        decodedItems: [CodexHistoryTranscriptItem]? = nil
+    ) {
         let retainedChunks = historyTranscriptChunks.filter { chunk in
             guard let sessionID else { return true }
             return chunk.sessionID != sessionID
@@ -875,6 +905,12 @@ final class CodexCloudStore {
                 return first.chunkIndex < second.chunkIndex
             }
             return first.syncedAt > second.syncedAt
+        }
+
+        if let sessionID {
+            decodedTranscriptItemsBySessionID[sessionID] = decodedItems ?? Self.decodeTranscriptItems(from: chunks)
+        } else {
+            decodedTranscriptItemsBySessionID.removeAll()
         }
     }
 
@@ -933,7 +969,7 @@ final class CodexCloudStore {
     private func updateHistoryIndex() async throws {
         guard backendMode == .cloudKit else { return }
 
-        let sessionIDs = historySessions
+        let currentSessionIDs = historySessions
             .sorted { $0.updatedAt > $1.updatedAt }
             .prefix(Self.historyIndexLimit)
             .map(\.id)
@@ -952,11 +988,23 @@ final class CodexCloudStore {
 
         let now = Date()
         let applyIndex: (CKRecord) -> Void = { record in
+            let existingSessionIDs = record[CloudSchema.Field.sessionIDs] as? [String] ?? []
+            let sessionIDs = Self.mergingHistoryIndexIDs(currentSessionIDs, existingSessionIDs)
             record[CloudSchema.Field.sessionIDs] = sessionIDs as CKRecordValue
             record[CloudSchema.Field.updatedAt] = now as CKRecordValue
         }
         applyIndex(record)
         _ = try await saveRecordHandlingServerChange(record, applying: applyIndex)
+    }
+
+    private static func mergingHistoryIndexIDs(_ currentSessionIDs: [String], _ existingSessionIDs: [String]) -> [String] {
+        var mergedIDs: [String] = []
+        var seenIDs = Set<String>()
+        for id in currentSessionIDs + existingSessionIDs where !id.isEmpty && seenIDs.insert(id).inserted {
+            mergedIDs.append(id)
+        }
+        guard mergedIDs.count > historyIndexLimit else { return mergedIDs }
+        return Array(mergedIDs.prefix(historyIndexLimit))
     }
 
     private func prepareCloudKit() async throws {
@@ -1593,9 +1641,36 @@ final class CodexCloudStore {
 
     private func fetchHistorySessions() async throws -> [CodexHistorySession] {
         if let indexedSessions = try await fetchHistorySessionsFromIndex() {
-            return indexedSessions
+            guard indexedSessions.count < Self.historyIndexRepairThreshold else {
+                return indexedSessions
+            }
+
+            let scannedSessions = try await fetchHistorySessionsFromZone()
+            guard scannedSessions.count > indexedSessions.count else {
+                return indexedSessions
+            }
+
+            shouldBackfillHistoryIndexAfterFetch = true
+            return mergeHistorySessionValues(indexedSessions + scannedSessions)
         }
-        return try await fetchRecords(recordType: CloudSchema.RecordType.historySession).compactMap { try? CodexHistorySession(record: $0) }
+        return try await fetchHistorySessionsFromZone()
+    }
+
+    private func fetchHistorySessionsFromZone() async throws -> [CodexHistorySession] {
+        try await fetchRecords(recordType: CloudSchema.RecordType.historySession).compactMap { try? CodexHistorySession(record: $0) }
+    }
+
+    private func mergeHistorySessionValues(_ sessions: [CodexHistorySession]) -> [CodexHistorySession] {
+        var sessionsByID: [CodexHistorySession.ID: CodexHistorySession] = [:]
+        for session in sessions {
+            guard let existingSession = sessionsByID[session.id] else {
+                sessionsByID[session.id] = session
+                continue
+            }
+
+            sessionsByID[session.id] = session.updatedAt > existingSession.updatedAt ? session : existingSession
+        }
+        return sessionsByID.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func fetchHistorySessionsFromIndex() async throws -> [CodexHistorySession]? {
@@ -1634,7 +1709,6 @@ final class CodexCloudStore {
         }
         return sessions
     }
-
 
     private func fetchHistoryTranscriptChunks(for sessionID: String) async throws -> [CodexHistoryTranscriptChunk] {
         try await fetchHistoryTranscriptChunks()

@@ -211,7 +211,9 @@ struct MobileRootView: View {
                     .listCardRow()
 
                     if historyProjects.isEmpty {
-                        EmptyFilteredHistoryCard(filter: historyListFilter)
+                        EmptyFilteredHistoryCard(filter: historyListFilter) {
+                            historyListFilterRaw = HistoryListFilter.all.rawValue
+                        }
                             .listCardRow()
                     } else {
                         ForEach(historyProjects) { project in
@@ -509,7 +511,7 @@ private enum HistoryListFilter: String, CaseIterable, Identifiable {
         case .all:
             "All"
         case .fullTranscript:
-            "Full"
+            "Full text"
         }
     }
 
@@ -518,7 +520,7 @@ private enum HistoryListFilter: String, CaseIterable, Identifiable {
         case .all:
             "Showing all imported Codex sessions."
         case .fullTranscript:
-            "Showing only sessions with full transcript text."
+            "Only sessions whose readable user, Codex, and tool transcript text has been explicitly imported from the Mac companion appear here."
         }
     }
 
@@ -897,9 +899,8 @@ private struct HistoryFilterControl: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("History filter", selection: $selection) {
-                ForEach(HistoryListFilter.allCases) { filter in
-                    Text(filter.title).tag(filter.rawValue)
-                }
+                Text("All (\(totalCount))").tag(HistoryListFilter.all.rawValue)
+                Text("Full text (\(fullCount))").tag(HistoryListFilter.fullTranscript.rawValue)
             }
             .pickerStyle(.segmented)
 
@@ -919,10 +920,11 @@ private struct HistoryFilterControl: View {
 
 private struct EmptyFilteredHistoryCard: View {
     let filter: HistoryListFilter
+    let showAll: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("No matching history", systemImage: "line.3.horizontal.decrease.circle")
+            Label(title, systemImage: icon)
                 .font(.headline.weight(.bold))
 
             Text(filter.description)
@@ -930,12 +932,35 @@ private struct EmptyFilteredHistoryCard: View {
                 .foregroundStyle(.secondary)
 
             if filter == .fullTranscript {
-                Text("Run Import Selected or a bulk transcript import on the Mac companion, then sync again.")
+                Text("Your metadata history can still be browsed in All. To fill this view, open the Mac companion, use Full Transcript, then Import Selected or run a bulk transcript import.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                Button(action: showAll) {
+                    Label("Show all history", systemImage: "clock.arrow.circlepath")
+                }
+                .buttonStyle(.bordered)
             }
         }
         .dashboardCard()
+    }
+
+    private var title: String {
+        switch filter {
+        case .all:
+            "No matching history"
+        case .fullTranscript:
+            "No full transcripts imported"
+        }
+    }
+
+    private var icon: String {
+        switch filter {
+        case .all:
+            "line.3.horizontal.decrease.circle"
+        case .fullTranscript:
+            "text.bubble"
+        }
     }
 }
 
@@ -1203,6 +1228,8 @@ private struct MetadataOnlyBadge: View {
 }
 
 private struct HistorySessionDetailView: View {
+    private static let transcriptPageSize = 160
+
     let session: CodexHistorySession
     let store: CodexCloudStore
     let newTask: (CodexHistorySession) -> Void
@@ -1213,6 +1240,8 @@ private struct HistorySessionDetailView: View {
     @State private var isLoadingTranscript = false
     @State private var transcriptErrorMessage: String?
     @State private var transcriptSearchText = ""
+    @State private var visibleTranscriptItemLimit = Self.transcriptPageSize
+    @State private var expandedTranscriptItemIDs: Set<CodexHistoryTranscriptItem.ID> = []
 
     var body: some View {
         ScrollView {
@@ -1236,6 +1265,12 @@ private struct HistorySessionDetailView: View {
         }
         .onChange(of: session.id) { _, _ in
             transcriptSearchText = ""
+            visibleTranscriptItemLimit = Self.transcriptPageSize
+            expandedTranscriptItemIDs = []
+        }
+        .onChange(of: trimmedTranscriptSearchText) { _, _ in
+            visibleTranscriptItemLimit = Self.transcriptPageSize
+            expandedTranscriptItemIDs = []
         }
     }
 
@@ -1255,6 +1290,28 @@ private struct HistorySessionDetailView: View {
                 || item.role.title.localizedCaseInsensitiveContains(query)
                 || (item.phase?.localizedCaseInsensitiveContains(query) ?? false)
         }
+    }
+
+    private var visibleTranscriptItems: [CodexHistoryTranscriptItem] {
+        Array(filteredTranscriptItems.prefix(visibleTranscriptItemLimit))
+    }
+
+    private var hiddenTranscriptItemCount: Int {
+        max(0, filteredTranscriptItems.count - visibleTranscriptItems.count)
+    }
+
+    private var shouldShowMoreTranscriptItems: Bool {
+        hiddenTranscriptItemCount > 0
+    }
+
+    private var visibleExpandedTranscriptItemCount: Int {
+        visibleTranscriptItems.reduce(0) { count, item in
+            count + (expandedTranscriptItemIDs.contains(item.id) ? 1 : 0)
+        }
+    }
+
+    private var hasCollapsedVisibleTranscriptItems: Bool {
+        visibleExpandedTranscriptItemCount < visibleTranscriptItems.count
     }
 
     private var isFilteringTranscript: Bool {
@@ -1416,6 +1473,9 @@ private struct HistorySessionDetailView: View {
                     .foregroundStyle(.secondary)
 
                 transcriptSearchField
+                if !filteredTranscriptItems.isEmpty {
+                    transcriptExpansionControls
+                }
 
                 if filteredTranscriptItems.isEmpty {
                     ContentUnavailableView(
@@ -1426,23 +1486,62 @@ private struct HistorySessionDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                 } else {
-                    ForEach(filteredTranscriptItems) { item in
+                    ForEach(visibleTranscriptItems) { item in
                         HistoryTranscriptBubble(
                             item: item,
                             density: messageDensity,
-                            fontSize: transcriptFontSize
-                        )
+                            fontSize: transcriptFontSize,
+                            isExpanded: expandedTranscriptItemIDs.contains(item.id)
+                        ) {
+                            toggleTranscriptItem(item.id)
+                        }
+                    }
+
+                    if shouldShowMoreTranscriptItems {
+                        Button {
+                            visibleTranscriptItemLimit += Self.transcriptPageSize
+                        } label: {
+                            Label("Load \(min(Self.transcriptPageSize, hiddenTranscriptItemCount)) more", systemImage: "arrow.down.circle")
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 6)
                     }
                 }
             }
         }
     }
 
+    private var transcriptExpansionControls: some View {
+        HStack(spacing: 8) {
+            Button {
+                expandVisibleTranscriptItems()
+            } label: {
+                Label("Expand shown", systemImage: "chevron.down.square")
+            }
+            .disabled(visibleTranscriptItems.isEmpty || !hasCollapsedVisibleTranscriptItems)
+
+            Button {
+                expandedTranscriptItemIDs = []
+            } label: {
+                Label("Collapse all", systemImage: "chevron.up.square")
+            }
+            .disabled(expandedTranscriptItemIDs.isEmpty)
+
+            Spacer(minLength: 0)
+        }
+        .font(.caption.weight(.semibold))
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
     private var transcriptSummaryText: String {
         if isFilteringTranscript {
-            "\(filteredTranscriptItems.count) of \(transcriptItems.count) transcript items match \"\(trimmedTranscriptSearchText)\"."
+            "Showing \(visibleTranscriptItems.count) collapsed rows from \(filteredTranscriptItems.count) matches."
+        } else if shouldShowMoreTranscriptItems {
+            "Showing \(visibleTranscriptItems.count) collapsed rows from \(transcriptItems.count) readable transcript items."
         } else {
-            "\(transcriptItems.count) readable transcript items imported from this Mac session."
+            "\(transcriptItems.count) readable transcript items imported as collapsed rows."
         }
     }
 
@@ -1499,13 +1598,31 @@ private struct HistorySessionDetailView: View {
             transcriptErrorMessage = store.lastErrorMessage ?? "Could not load the transcript right now."
         }
     }
+
+    private func toggleTranscriptItem(_ itemID: CodexHistoryTranscriptItem.ID) {
+        if expandedTranscriptItemIDs.contains(itemID) {
+            expandedTranscriptItemIDs.remove(itemID)
+        } else {
+            expandedTranscriptItemIDs.insert(itemID)
+        }
+    }
+
+    private func expandVisibleTranscriptItems() {
+        expandedTranscriptItemIDs.formUnion(visibleTranscriptItems.map(\.id))
+    }
 }
 
 private struct HistoryTranscriptBubble: View {
+    private static let maxCollapsedTextCharacters = 6_000
+    private static let previewCharacterLimit = 180
+
     let item: CodexHistoryTranscriptItem
     let density: MobileMessageDensity
     let fontSize: MobileTranscriptFontSize
+    let isExpanded: Bool
+    let toggleExpansion: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isLongTextExpanded = false
 
     var body: some View {
         if density == .compact {
@@ -1516,36 +1633,9 @@ private struct HistoryTranscriptBubble: View {
     }
 
     private var compactBody: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Label(item.role.title, systemImage: icon)
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(tint)
-                    .accessibilityLabel(item.role.title)
-
-                Text(item.role.title)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(tint)
-
-                if let phase = item.phase, !phase.isEmpty {
-                    Text(phase)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-
-                Text(item.createdAt.formatted(date: .omitted, time: .shortened))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(item.text)
-                .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(.primary)
-                .lineSpacing(density.lineSpacing)
-                .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 3) {
+            transcriptHeader
+            transcriptBody
         }
         .padding(.horizontal, density.bubbleHorizontalPadding)
         .padding(.vertical, density.bubbleVerticalPadding)
@@ -1558,30 +1648,9 @@ private struct HistoryTranscriptBubble: View {
     }
 
     private var bubbleBody: some View {
-        VStack(alignment: .leading, spacing: density == .compact ? 4 : 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(item.role.title, systemImage: icon)
-                    .font((density == .compact ? Font.caption2 : Font.caption).weight(.bold))
-                    .foregroundStyle(tint)
-                if let phase = item.phase, !phase.isEmpty {
-                    Text(phase)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(MobileTheme.pillBackground(colorScheme), in: Capsule())
-                }
-                Spacer(minLength: 8)
-                Text(item.createdAt.formatted(date: .omitted, time: .shortened))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(item.text)
-                .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(.primary)
-                .lineSpacing(density.lineSpacing)
-                .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 8) {
+            transcriptHeader
+            transcriptBody
         }
         .padding(.horizontal, density.bubbleHorizontalPadding)
         .padding(.vertical, density.bubbleVerticalPadding)
@@ -1590,6 +1659,54 @@ private struct HistoryTranscriptBubble: View {
         .overlay {
             RoundedRectangle(cornerRadius: density.bubbleCornerRadius, style: .continuous)
                 .strokeBorder(colorScheme == .dark ? tint.opacity(0.18) : tint.opacity(0.10))
+        }
+    }
+
+    private var transcriptHeader: some View {
+        Button(action: toggleExpansion) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: isExpanded ? "chevron.down.circle.fill" : "chevron.right.circle")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+
+                Label(item.role.title, systemImage: icon)
+                    .font((density == .compact ? Font.caption2 : Font.caption).weight(.bold))
+                    .foregroundStyle(tint)
+
+                if let phase = item.phase, !phase.isEmpty {
+                    Text(phase)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Text(item.createdAt.formatted(date: .omitted, time: .shortened))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded ? "Collapse transcript item" : "Expand transcript item")
+    }
+
+    @ViewBuilder
+    private var transcriptBody: some View {
+        if isExpanded {
+            Text(displayText)
+                .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineSpacing(density.lineSpacing)
+                .textSelection(.enabled)
+
+            truncationToggle
+        } else {
+            Text(previewText)
+                .font(.system(size: max(10.5, fontSize.pointSize - 1), weight: .regular, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(density == .compact ? 1 : 2)
         }
     }
 
@@ -1621,6 +1738,48 @@ private struct HistoryTranscriptBubble: View {
             MobileTheme.insetBackground(colorScheme)
         default:
             tint.opacity(colorScheme == .dark ? 0.16 : 0.10)
+        }
+    }
+
+    private var displayText: String {
+        guard shouldCollapseText else { return item.text }
+        let endIndex = item.text.index(item.text.startIndex, offsetBy: Self.maxCollapsedTextCharacters)
+        return String(item.text[..<endIndex])
+    }
+
+    private var previewText: String {
+        let normalizedText = item.text
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedText.isEmpty else { return "Empty transcript item" }
+        guard normalizedText.count > Self.previewCharacterLimit else { return normalizedText }
+        let endIndex = normalizedText.index(normalizedText.startIndex, offsetBy: Self.previewCharacterLimit)
+        return String(normalizedText[..<endIndex]) + "..."
+    }
+
+    private var isLongText: Bool {
+        item.text.count > Self.maxCollapsedTextCharacters
+    }
+
+    private var shouldCollapseText: Bool {
+        isLongText && !isLongTextExpanded
+    }
+
+    @ViewBuilder
+    private var truncationToggle: some View {
+        if isLongText {
+            Button {
+                isLongTextExpanded.toggle()
+            } label: {
+                Label(
+                    isLongTextExpanded ? "Collapse long output" : "Show full output (\(item.text.count) chars)",
+                    systemImage: isLongTextExpanded ? "chevron.up.circle" : "chevron.down.circle"
+                )
+            }
+            .font(.caption2.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .padding(.top, 2)
         }
     }
 }
