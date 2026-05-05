@@ -55,7 +55,7 @@ The Mac companion defaults to a dry-run executor behind an explicit mobile appro
 ## How to try it
 
 1. Run `CodexMacCompanion` on the Mac. It registers the Mac as a companion device.
-2. Run `CodexMobile` on iPhone/iPad simulator or device signed into the same iCloud account.
+2. Run `CodexMobile` on an iPhone/iPad running iOS 17 or newer, or on a simulator signed into the same iCloud account.
 3. Tap `New Task`, select the Mac, and send a prompt.
 4. The Mac companion polls every 3 seconds and changes the task to `Needs Approval`.
 5. Open the task on iOS, approve or reject the Mac approval request, then watch the dry-run timeline update.
@@ -80,6 +80,8 @@ Run the local validation script before committing product-facing changes:
 ```sh
 ./Scripts/validate-local.sh
 ```
+
+It builds the Mac companion, the iOS app for a generic physical device, the iOS simulator app, and then runs the helper boundary regression.
 
 Run the helper boundary regression script by itself after changing helper signing, XPC, sandbox, or allowlist behavior:
 

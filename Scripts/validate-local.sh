@@ -32,6 +32,15 @@ run_step \
         build
 
 run_step \
+    "Build CodexMobile for iOS Device" \
+    xcodebuild -quiet \
+        -project "${PROJECT_PATH}" \
+        -scheme CodexMobile \
+        -configuration "${CONFIGURATION}" \
+        -destination 'generic/platform=iOS' \
+        build
+
+run_step \
     "Build CodexMobile for iOS Simulator" \
     xcodebuild -quiet \
         -project "${PROJECT_PATH}" \
