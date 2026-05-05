@@ -24,6 +24,10 @@ struct MobileRootView: View {
         historyListFilter.filter(store.historySessions)
     }
 
+    private var historyProjects: [CodexHistoryProject] {
+        CodexHistoryProject.group(filteredHistorySessions)
+    }
+
     private var fullTranscriptHistoryCount: Int {
         store.historySessions.filter(\.hasImportedFullTranscript).count
     }
@@ -76,6 +80,13 @@ struct MobileRootView: View {
         return nil
     }
 
+    private var selectedHistoryProject: CodexHistoryProject? {
+        guard case .historyProject(let id) = selectedSidebarItem else {
+            return nil
+        }
+        return historyProjects.first { $0.id == id }
+    }
+
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -98,11 +109,14 @@ struct MobileRootView: View {
             Task { await store.syncNow(includeHistory: false) }
         }
         .onChange(of: historyListFilterRaw) { _, _ in
-            guard case .history(let id) = selectedSidebarItem,
-                  !filteredHistorySessions.contains(where: { $0.id == id }) else {
-                return
+            switch selectedSidebarItem {
+            case .history(let id) where !filteredHistorySessions.contains(where: { $0.id == id }):
+                selectedSidebarItem = nil
+            case .historyProject(let id) where !historyProjects.contains(where: { $0.id == id }):
+                selectedSidebarItem = nil
+            default:
+                break
             }
-            selectedSidebarItem = nil
         }
         .overlay(alignment: .bottom) {
             if let message = store.lastErrorMessage {
@@ -180,19 +194,19 @@ struct MobileRootView: View {
                     )
                     .listCardRow()
 
-                    if filteredHistorySessions.isEmpty {
+                    if historyProjects.isEmpty {
                         EmptyFilteredHistoryCard(filter: historyListFilter)
                             .listCardRow()
                     } else {
-                        ForEach(filteredHistorySessions) { session in
-                            HistorySessionRow(session: session)
-                                .tag(SidebarItem.history(session.id))
+                        ForEach(historyProjects) { project in
+                            HistoryProjectRow(project: project)
+                                .tag(SidebarItem.historyProject(project.id))
                                 .listCardRow()
                         }
                     }
                 }
             } header: {
-                SectionHeader(title: "Mac Codex History", count: filteredHistorySessions.count)
+                SectionHeader(title: "Mac Codex Projects", count: historyProjects.count)
             }
 
             Section {
@@ -264,6 +278,12 @@ struct MobileRootView: View {
             HistorySessionDetailView(session: selectedHistorySession, store: store) { session in
                 showComposer(workspaceAlias: session.workspaceDisplayName)
             }
+        } else if let selectedHistoryProject {
+            HistoryProjectDetailView(project: selectedHistoryProject) { session in
+                selectedSidebarItem = .history(session.id)
+            } newTask: { project in
+                showComposer(workspaceAlias: project.displayName)
+            }
         } else if let selectedTask {
             TaskDetailView(
                 task: selectedTask,
@@ -319,7 +339,52 @@ struct MobileRootView: View {
 
 private enum SidebarItem: Hashable {
     case task(CodexTask.ID)
+    case historyProject(CodexHistoryProject.ID)
     case history(CodexHistorySession.ID)
+}
+
+private struct CodexHistoryProject: Identifiable, Hashable {
+    var id: String
+    var workspaceRoot: String
+    var displayName: String
+    var sessions: [CodexHistorySession]
+
+    var sessionCount: Int { sessions.count }
+    var fullTranscriptCount: Int { sessions.filter(\.hasImportedFullTranscript).count }
+    var metadataOnlyCount: Int { max(0, sessionCount - fullTranscriptCount) }
+    var latestUpdatedAt: Date { sessions.map(\.updatedAt).max() ?? .distantPast }
+    var latestSyncedAt: Date? { sessions.map(\.syncedAt).max() }
+    var transcriptItemCount: Int { sessions.reduce(0) { $0 + $1.fullTranscriptItemCount } }
+
+    var modelSummary: String {
+        let models = Set(sessions.map(\.model).filter { !$0.isEmpty && $0 != "unknown" })
+        if models.isEmpty { return "unknown" }
+        if models.count == 1 { return models.first ?? "unknown" }
+        return "\(models.count) models"
+    }
+
+    static func group(_ sessions: [CodexHistorySession]) -> [CodexHistoryProject] {
+        let grouped = Dictionary(grouping: sessions) { session in
+            session.workspaceRoot.isEmpty ? "unknown-workspace" : session.workspaceRoot
+        }
+
+        return grouped.map { key, sessions in
+            let sortedSessions = sessions.sorted { $0.updatedAt > $1.updatedAt }
+            let representative = sortedSessions.first
+            return CodexHistoryProject(
+                id: key,
+                workspaceRoot: representative?.workspaceRoot ?? "",
+                displayName: representative?.workspaceDisplayName ?? "Unknown workspace",
+                sessions: sortedSessions
+            )
+        }
+        .sorted { first, second in
+            if first.latestUpdatedAt == second.latestUpdatedAt {
+                return first.displayName.localizedCaseInsensitiveCompare(second.displayName) == .orderedAscending
+            }
+            return first.latestUpdatedAt > second.latestUpdatedAt
+        }
+    }
 }
 
 private enum HistoryListFilter: String, CaseIterable, Identifiable {
@@ -742,6 +807,59 @@ private struct EmptyFilteredHistoryCard: View {
     }
 }
 
+private struct HistoryProjectRow: View {
+    let project: CodexHistoryProject
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "folder.fill")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.blue)
+                .frame(width: 38, height: 38)
+                .background(MobileTheme.tintFill(.blue, colorScheme), in: Circle())
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(project.displayName)
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(2)
+
+                    Spacer(minLength: 8)
+
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                }
+
+                if !project.workspaceRoot.isEmpty {
+                    Text(project.workspaceRoot)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                HStack(spacing: 8) {
+                    DiagnosticsPill(icon: "clock.arrow.circlepath", text: "\(project.sessionCount) sessions")
+                    DiagnosticsPill(icon: "text.bubble.fill", text: "\(project.fullTranscriptCount) full")
+                }
+
+                HStack(spacing: 8) {
+                    DiagnosticsPill(icon: "lock.doc", text: "\(project.metadataOnlyCount) metadata")
+                    DiagnosticsPill(icon: "cpu", text: project.modelSummary)
+                }
+
+                Text("Updated \(project.latestUpdatedAt, style: .relative)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .dashboardCard()
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct HistorySessionRow: View {
     let session: CodexHistorySession
     @Environment(\.colorScheme) private var colorScheme
@@ -783,6 +901,130 @@ private struct HistorySessionRow: View {
             .foregroundStyle(.secondary)
         }
         .dashboardCard()
+    }
+}
+
+private struct HistoryProjectDetailView: View {
+    let project: CodexHistoryProject
+    let selectSession: (CodexHistorySession) -> Void
+    let newTask: (CodexHistoryProject) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                header
+                summaryCard
+                sessionsList
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 760, alignment: .leading)
+        }
+        .background(MobileTheme.screenBackground(colorScheme))
+        .navigationTitle(project.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("Project")
+                    .font(.caption2.weight(.bold))
+                    .textCase(.uppercase)
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(MobileTheme.tintFill(.blue, colorScheme), in: Capsule())
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                    Text(project.latestUpdatedAt, style: .relative)
+                }
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(project.displayName)
+                    .font(.system(size: 32, weight: .black, design: .rounded))
+                    .lineLimit(3)
+
+                if !project.workspaceRoot.isEmpty {
+                    Text(project.workspaceRoot)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+
+                HStack(spacing: 8) {
+                    HistoryMetaPill(icon: "clock.arrow.circlepath", text: "\(project.sessionCount) sessions")
+                    HistoryMetaPill(icon: "cpu", text: project.modelSummary)
+                }
+
+                Button {
+                    newTask(project)
+                } label: {
+                    Label("New task with this workspace label", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MobileTheme.heroGradient(colorScheme, first: .cyan, second: .blue), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(MobileTheme.hairline(colorScheme))
+        }
+    }
+
+    private var summaryCard: some View {
+        HistoryInfoCard(icon: "chart.bar.doc.horizontal", title: "Project Coverage", tint: .indigo) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    DiagnosticsPill(icon: "text.bubble.fill", text: "\(project.fullTranscriptCount) full")
+                    DiagnosticsPill(icon: "lock.doc", text: "\(project.metadataOnlyCount) metadata")
+                }
+
+                HStack(spacing: 8) {
+                    DiagnosticsPill(icon: "doc.plaintext", text: "\(project.transcriptItemCount) items")
+                    DiagnosticsPill(icon: "clock", text: "\(project.sessionCount) sessions")
+                }
+
+                if let latestSyncedAt = project.latestSyncedAt {
+                    Text("Latest metadata sync \(latestSyncedAt, style: .relative).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var sessionsList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Sessions", systemImage: "list.bullet.rectangle")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(.blue)
+
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(project.sessions) { session in
+                    Button {
+                        selectSession(session)
+                    } label: {
+                        HistorySessionRow(session: session)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
