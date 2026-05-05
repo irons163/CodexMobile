@@ -396,7 +396,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var pageHorizontalPadding: CGFloat {
         switch self {
-        case .compact: 12
+        case .compact: 8
         case .balanced: 16
         case .comfortable: 18
         }
@@ -404,7 +404,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var pageVerticalPadding: CGFloat {
         switch self {
-        case .compact: 10
+        case .compact: 6
         case .balanced: 14
         case .comfortable: 16
         }
@@ -412,7 +412,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var sectionSpacing: CGFloat {
         switch self {
-        case .compact: 10
+        case .compact: 6
         case .balanced: 14
         case .comfortable: 18
         }
@@ -420,7 +420,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var transcriptSpacing: CGFloat {
         switch self {
-        case .compact: 6
+        case .compact: 2
         case .balanced: 8
         case .comfortable: 10
         }
@@ -428,7 +428,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var bubbleHorizontalPadding: CGFloat {
         switch self {
-        case .compact: 8
+        case .compact: 4
         case .balanced: 10
         case .comfortable: 12
         }
@@ -436,7 +436,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var bubbleVerticalPadding: CGFloat {
         switch self {
-        case .compact: 6
+        case .compact: 3
         case .balanced: 9
         case .comfortable: 12
         }
@@ -444,7 +444,7 @@ enum MobileMessageDensity: String, CaseIterable, Identifiable {
 
     var bubbleCornerRadius: CGFloat {
         switch self {
-        case .compact: 10
+        case .compact: 8
         case .balanced: 13
         case .comfortable: 16
         }

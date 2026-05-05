@@ -1246,7 +1246,7 @@ private struct HistorySessionDetailView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: messageDensity == .compact ? 6 : 10) {
             HStack(alignment: .center, spacing: 10) {
                 Text(copy.text(.imported))
                     .font(.caption2.weight(.bold))
@@ -1266,12 +1266,12 @@ private struct HistorySessionDetailView: View {
                 .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: messageDensity == .compact ? 6 : 10) {
                 Text(session.title)
-                    .font(.system(size: messageDensity == .compact ? 24 : 30, weight: .black, design: .rounded))
+                    .font(.system(size: messageDensity == .compact ? 18 : 30, weight: .black, design: .rounded))
                     .lineLimit(messageDensity == .compact ? 2 : 3)
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: messageDensity == .compact ? 4 : 8) {
                     HStack(spacing: 8) {
                         HistoryMetaPill(icon: "folder", text: session.workspaceDisplayName)
                         HistoryMetaPill(icon: "cpu", text: session.model)
@@ -1290,21 +1290,22 @@ private struct HistorySessionDetailView: View {
                     newTask(session)
                 } label: {
                     Label(copy.text(.newTaskWorkspaceLabel), systemImage: "plus")
+                        .font(messageDensity == .compact ? .caption.weight(.semibold) : .body)
                 }
                 .buttonStyle(.borderedProminent)
             }
-            .padding(messageDensity == .compact ? 12 : 18)
+            .padding(messageDensity == .compact ? 8 : 18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MobileTheme.heroGradient(colorScheme, first: .cyan, second: .blue), in: RoundedRectangle(cornerRadius: messageDensity == .compact ? 18 : 28, style: .continuous))
+            .background(MobileTheme.heroGradient(colorScheme, first: .cyan, second: .blue), in: RoundedRectangle(cornerRadius: messageDensity == .compact ? 12 : 28, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: messageDensity == .compact ? 18 : 28, style: .continuous)
+                RoundedRectangle(cornerRadius: messageDensity == .compact ? 12 : 28, style: .continuous)
                     .strokeBorder(MobileTheme.hairline(colorScheme))
             }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.34 : 0.24))
-                    .padding(messageDensity == .compact ? 12 : 18)
+                    .padding(messageDensity == .compact ? 8 : 18)
             }
         }
     }
@@ -1445,9 +1446,9 @@ private struct HistorySessionDetailView: View {
             }
         }
         .font(.subheadline)
-        .padding(.horizontal, 12)
-        .padding(.vertical, messageDensity == .compact ? 7 : 10)
-        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, messageDensity == .compact ? 8 : 12)
+        .padding(.vertical, messageDensity == .compact ? 5 : 10)
+        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: messageDensity == .compact ? 10 : 14, style: .continuous))
     }
 
     private var privacyCard: some View {
@@ -1479,6 +1480,56 @@ private struct HistoryTranscriptBubble: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        if density == .compact {
+            compactBody
+        } else {
+            bubbleBody
+        }
+    }
+
+    private var compactBody: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Label(item.role.title, systemImage: icon)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(tint)
+                    .accessibilityLabel(item.role.title)
+
+                Text(item.role.title)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(tint)
+
+                if let phase = item.phase, !phase.isEmpty {
+                    Text(phase)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(item.createdAt.formatted(date: .omitted, time: .shortened))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(item.text)
+                .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineSpacing(density.lineSpacing)
+                .textSelection(.enabled)
+        }
+        .padding(.horizontal, density.bubbleHorizontalPadding)
+        .padding(.vertical, density.bubbleVerticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(MobileTheme.hairline(colorScheme))
+                .frame(height: 0.5)
+        }
+    }
+
+    private var bubbleBody: some View {
         VStack(alignment: .leading, spacing: density == .compact ? 4 : 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label(item.role.title, systemImage: icon)
