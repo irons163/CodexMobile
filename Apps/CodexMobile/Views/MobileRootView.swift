@@ -280,6 +280,7 @@ struct MobileRootView: View {
 
     private func runRefreshLoop() async {
         await store.bootstrap()
+        await store.syncNow(includeHistory: true)
 
         var tick = 0
         while !Task.isCancelled {
