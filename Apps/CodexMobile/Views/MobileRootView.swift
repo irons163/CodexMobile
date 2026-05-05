@@ -7,6 +7,7 @@ struct MobileRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedSidebarItem: SidebarItem?
     @State private var isShowingComposer = false
+    @State private var isShowingSettings = false
     @State private var isCheckingMacCompanions = false
     @State private var composerWorkspaceAlias = "default"
     @State private var composerPrompt = ""
@@ -100,6 +101,9 @@ struct MobileRootView: View {
                 initialPrompt: composerPrompt
             )
             .presentationDetents([.large])
+        }
+        .sheet(isPresented: $isShowingSettings) {
+            MobileSettingsView()
         }
         .task {
             await runRefreshLoop()
@@ -269,6 +273,14 @@ struct MobileRootView: View {
                     Label("New Task", systemImage: "plus")
                 }
             }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    isShowingSettings = true
+                } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+            }
         }
     }
 
@@ -383,6 +395,87 @@ private struct CodexHistoryProject: Identifiable, Hashable {
                 return first.displayName.localizedCaseInsensitiveCompare(second.displayName) == .orderedAscending
             }
             return first.latestUpdatedAt > second.latestUpdatedAt
+        }
+    }
+}
+
+private struct MobileSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("Mobile.appearance") private var appearanceRaw = MobileAppearance.system.rawValue
+    @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
+    @AppStorage("Mobile.messageDensity") private var messageDensityRaw = MobileMessageDensity.compact.rawValue
+    @AppStorage("Mobile.transcriptFontSize") private var transcriptFontSizeRaw = MobileTranscriptFontSize.standard.rawValue
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Interface") {
+                    Picker("Language", selection: $languageRaw) {
+                        ForEach(MobileLanguage.allCases) { language in
+                            Text(language.title).tag(language.rawValue)
+                        }
+                    }
+
+                    Picker("Appearance", selection: $appearanceRaw) {
+                        ForEach(MobileAppearance.allCases) { appearance in
+                            Text(appearance.title).tag(appearance.rawValue)
+                        }
+                    }
+                }
+
+                Section("Session Reading") {
+                    Picker("Message density", selection: $messageDensityRaw) {
+                        ForEach(MobileMessageDensity.allCases) { density in
+                            Text(density.title).tag(density.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("Text size", selection: $transcriptFontSizeRaw) {
+                        ForEach(MobileTranscriptFontSize.allCases) { fontSize in
+                            Text(fontSize.title).tag(fontSize.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    SettingsTranscriptPreview(
+                        density: MobileMessageDensity(rawValue: messageDensityRaw) ?? .compact,
+                        fontSize: MobileTranscriptFontSize(rawValue: transcriptFontSizeRaw) ?? .standard
+                    )
+                    .padding(.vertical, 4)
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct SettingsTranscriptPreview: View {
+    let density: MobileMessageDensity
+    let fontSize: MobileTranscriptFontSize
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: density.transcriptSpacing) {
+            Text("Preview")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+
+            Text("Role, timestamp, and message text use this density and size inside session transcripts.")
+                .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
+                .lineSpacing(density.lineSpacing)
+                .padding(.horizontal, density.bubbleHorizontalPadding)
+                .padding(.vertical, density.bubbleVerticalPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: density.bubbleCornerRadius, style: .continuous))
         }
     }
 }
@@ -1065,20 +1158,22 @@ private struct HistorySessionDetailView: View {
     let store: CodexCloudStore
     let newTask: (CodexHistorySession) -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("Mobile.messageDensity") private var messageDensityRaw = MobileMessageDensity.compact.rawValue
+    @AppStorage("Mobile.transcriptFontSize") private var transcriptFontSizeRaw = MobileTranscriptFontSize.standard.rawValue
     @State private var isLoadingTranscript = false
     @State private var transcriptErrorMessage: String?
     @State private var transcriptSearchText = ""
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: messageDensity.sectionSpacing) {
                 header
-                metadataCard
                 transcriptCard
+                metadataCard
                 privacyCard
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
+            .padding(.horizontal, messageDensity.pageHorizontalPadding)
+            .padding(.vertical, messageDensity.pageVerticalPadding)
             .frame(maxWidth: 760, alignment: .leading)
         }
         .background(MobileTheme.screenBackground(colorScheme))
@@ -1116,8 +1211,16 @@ private struct HistorySessionDetailView: View {
         !trimmedTranscriptSearchText.isEmpty
     }
 
+    private var messageDensity: MobileMessageDensity {
+        MobileMessageDensity(rawValue: messageDensityRaw) ?? .compact
+    }
+
+    private var transcriptFontSize: MobileTranscriptFontSize {
+        MobileTranscriptFontSize(rawValue: transcriptFontSizeRaw) ?? .standard
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 Text("Imported")
                     .font(.caption2.weight(.bold))
@@ -1137,10 +1240,10 @@ private struct HistorySessionDetailView: View {
                 .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(session.title)
-                    .font(.system(size: 32, weight: .black, design: .rounded))
-                    .lineLimit(3)
+                    .font(.system(size: messageDensity == .compact ? 24 : 30, weight: .black, design: .rounded))
+                    .lineLimit(messageDensity == .compact ? 2 : 3)
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -1164,21 +1267,20 @@ private struct HistorySessionDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
-            .padding(18)
+            .padding(messageDensity == .compact ? 12 : 18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MobileTheme.heroGradient(colorScheme, first: .cyan, second: .blue), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .background(MobileTheme.heroGradient(colorScheme, first: .cyan, second: .blue), in: RoundedRectangle(cornerRadius: messageDensity == .compact ? 18 : 28, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: messageDensity == .compact ? 18 : 28, style: .continuous)
                     .strokeBorder(MobileTheme.hairline(colorScheme))
             }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.34 : 0.24))
-                    .padding(18)
+                    .padding(messageDensity == .compact ? 12 : 18)
             }
         }
-        .padding(.top, 4)
     }
 
     private var metadataCard: some View {
@@ -1250,10 +1352,10 @@ private struct HistorySessionDetailView: View {
                     .font(.headline.weight(.semibold))
                 Text("This record only contains the session title, workspace, model, and timestamps. Open the Mac companion and import this session or run a bulk transcript import to make readable user, Codex, and tool messages appear here.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                .foregroundStyle(.secondary)
             }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: messageDensity.transcriptSpacing) {
                 Text(transcriptSummaryText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -1270,7 +1372,11 @@ private struct HistorySessionDetailView: View {
                     .padding(.vertical, 12)
                 } else {
                     ForEach(filteredTranscriptItems) { item in
-                        HistoryTranscriptBubble(item: item)
+                        HistoryTranscriptBubble(
+                            item: item,
+                            density: messageDensity,
+                            fontSize: transcriptFontSize
+                        )
                     }
                 }
             }
@@ -1314,7 +1420,7 @@ private struct HistorySessionDetailView: View {
         }
         .font(.subheadline)
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, messageDensity == .compact ? 7 : 10)
         .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
@@ -1342,13 +1448,15 @@ private struct HistorySessionDetailView: View {
 
 private struct HistoryTranscriptBubble: View {
     let item: CodexHistoryTranscriptItem
+    let density: MobileMessageDensity
+    let fontSize: MobileTranscriptFontSize
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: density == .compact ? 4 : 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label(item.role.title, systemImage: icon)
-                    .font(.caption.weight(.bold))
+                    .font((density == .compact ? Font.caption2 : Font.caption).weight(.bold))
                     .foregroundStyle(tint)
                 if let phase = item.phase, !phase.isEmpty {
                     Text(phase)
@@ -1365,15 +1473,17 @@ private struct HistoryTranscriptBubble: View {
             }
 
             Text(item.text)
-                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
                 .foregroundStyle(.primary)
+                .lineSpacing(density.lineSpacing)
                 .textSelection(.enabled)
         }
-        .padding(12)
+        .padding(.horizontal, density.bubbleHorizontalPadding)
+        .padding(.vertical, density.bubbleVerticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(background, in: RoundedRectangle(cornerRadius: density.bubbleCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: density.bubbleCornerRadius, style: .continuous)
                 .strokeBorder(colorScheme == .dark ? tint.opacity(0.18) : tint.opacity(0.10))
         }
     }
