@@ -12,9 +12,14 @@ struct MobileRootView: View {
     @State private var composerWorkspaceAlias = "default"
     @State private var composerPrompt = ""
     @AppStorage("Mobile.historyListFilter") private var historyListFilterRaw = HistoryListFilter.all.rawValue
+    @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
 
     private var macCompanions: [CodexDevice] {
         store.devices.filter { $0.role == .macCompanion }
+    }
+
+    private var copy: MobileCopy {
+        MobileCopy(rawLanguage: languageRaw)
     }
 
     private var historyListFilter: HistoryListFilter {
@@ -210,7 +215,7 @@ struct MobileRootView: View {
                     }
                 }
             } header: {
-                SectionHeader(title: "Mac Codex Projects", count: historyProjects.count)
+                SectionHeader(title: copy.text(.macCodexProjects), count: historyProjects.count)
             }
 
             Section {
@@ -227,7 +232,7 @@ struct MobileRootView: View {
                     }
                 }
             } header: {
-                SectionHeader(title: "Tasks", count: store.tasks.count)
+                SectionHeader(title: copy.text(.tasks), count: store.tasks.count)
             }
 
             Section {
@@ -243,7 +248,7 @@ struct MobileRootView: View {
                     }
                 }
             } header: {
-                SectionHeader(title: "Mac Companions", count: macCompanions.count)
+                SectionHeader(title: copy.text(.macCompanions), count: macCompanions.count)
             }
         }
         .listStyle(.insetGrouped)
@@ -261,7 +266,7 @@ struct MobileRootView: View {
                         }
                     }
                 } label: {
-                    Label(store.backendMode == .simulatorDemo ? "Retry CloudKit" : "Sync", systemImage: "arrow.clockwise")
+                    Label(store.backendMode == .simulatorDemo ? copy.text(.retryCloudKit) : copy.text(.sync), systemImage: "arrow.clockwise")
                 }
                 .disabled(store.isSyncing)
             }
@@ -270,7 +275,7 @@ struct MobileRootView: View {
                 Button {
                     showComposer()
                 } label: {
-                    Label("New Task", systemImage: "plus")
+                    Label(copy.text(.newTask), systemImage: "plus")
                 }
             }
 
@@ -278,7 +283,7 @@ struct MobileRootView: View {
                 Button {
                     isShowingSettings = true
                 } label: {
-                    Label("Settings", systemImage: "gearshape")
+                    Label(copy.text(.settings), systemImage: "gearshape")
                 }
             }
         }
@@ -406,50 +411,55 @@ private struct MobileSettingsView: View {
     @AppStorage("Mobile.messageDensity") private var messageDensityRaw = MobileMessageDensity.compact.rawValue
     @AppStorage("Mobile.transcriptFontSize") private var transcriptFontSizeRaw = MobileTranscriptFontSize.standard.rawValue
 
+    private var copy: MobileCopy {
+        MobileCopy(rawLanguage: languageRaw)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("Interface") {
-                    Picker("Language", selection: $languageRaw) {
+                Section(copy.text(.interface)) {
+                    Picker(copy.text(.language), selection: $languageRaw) {
                         ForEach(MobileLanguage.allCases) { language in
                             Text(language.title).tag(language.rawValue)
                         }
                     }
 
-                    Picker("Appearance", selection: $appearanceRaw) {
+                    Picker(copy.text(.appearance), selection: $appearanceRaw) {
                         ForEach(MobileAppearance.allCases) { appearance in
-                            Text(appearance.title).tag(appearance.rawValue)
+                            Text(copy.title(for: appearance)).tag(appearance.rawValue)
                         }
                     }
                 }
 
-                Section("Session Reading") {
-                    Picker("Message density", selection: $messageDensityRaw) {
+                Section(copy.text(.sessionReading)) {
+                    Picker(copy.text(.messageDensity), selection: $messageDensityRaw) {
                         ForEach(MobileMessageDensity.allCases) { density in
-                            Text(density.title).tag(density.rawValue)
+                            Text(copy.title(for: density)).tag(density.rawValue)
                         }
                     }
                     .pickerStyle(.segmented)
 
-                    Picker("Text size", selection: $transcriptFontSizeRaw) {
+                    Picker(copy.text(.textSize), selection: $transcriptFontSizeRaw) {
                         ForEach(MobileTranscriptFontSize.allCases) { fontSize in
-                            Text(fontSize.title).tag(fontSize.rawValue)
+                            Text(copy.title(for: fontSize)).tag(fontSize.rawValue)
                         }
                     }
                     .pickerStyle(.segmented)
 
                     SettingsTranscriptPreview(
+                        copy: copy,
                         density: MobileMessageDensity(rawValue: messageDensityRaw) ?? .compact,
                         fontSize: MobileTranscriptFontSize(rawValue: transcriptFontSizeRaw) ?? .standard
                     )
                     .padding(.vertical, 4)
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle(copy.text(.settings))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button(copy.text(.done)) {
                         dismiss()
                     }
                 }
@@ -459,17 +469,18 @@ private struct MobileSettingsView: View {
 }
 
 private struct SettingsTranscriptPreview: View {
+    let copy: MobileCopy
     let density: MobileMessageDensity
     let fontSize: MobileTranscriptFontSize
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: density.transcriptSpacing) {
-            Text("Preview")
+            Text(copy.text(.preview))
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
 
-            Text("Role, timestamp, and message text use this density and size inside session transcripts.")
+            Text(copy.text(.previewBody))
                 .font(.system(size: fontSize.pointSize, weight: .regular, design: .monospaced))
                 .lineSpacing(density.lineSpacing)
                 .padding(.horizontal, density.bubbleHorizontalPadding)
@@ -903,6 +914,11 @@ private struct EmptyFilteredHistoryCard: View {
 private struct HistoryProjectRow: View {
     let project: CodexHistoryProject
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
+
+    private var copy: MobileCopy {
+        MobileCopy(rawLanguage: languageRaw)
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -934,12 +950,12 @@ private struct HistoryProjectRow: View {
                 }
 
                 HStack(spacing: 8) {
-                    DiagnosticsPill(icon: "clock.arrow.circlepath", text: "\(project.sessionCount) sessions")
-                    DiagnosticsPill(icon: "text.bubble.fill", text: "\(project.fullTranscriptCount) full")
+                    DiagnosticsPill(icon: "clock.arrow.circlepath", text: copy.sessions(project.sessionCount))
+                    DiagnosticsPill(icon: "text.bubble.fill", text: copy.full(project.fullTranscriptCount))
                 }
 
                 HStack(spacing: 8) {
-                    DiagnosticsPill(icon: "lock.doc", text: "\(project.metadataOnlyCount) metadata")
+                    DiagnosticsPill(icon: "lock.doc", text: copy.metadata(project.metadataOnlyCount))
                     DiagnosticsPill(icon: "cpu", text: project.modelSummary)
                 }
 
@@ -1002,6 +1018,11 @@ private struct HistoryProjectDetailView: View {
     let selectSession: (CodexHistorySession) -> Void
     let newTask: (CodexHistoryProject) -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
+
+    private var copy: MobileCopy {
+        MobileCopy(rawLanguage: languageRaw)
+    }
 
     var body: some View {
         ScrollView {
@@ -1024,7 +1045,7 @@ private struct HistoryProjectDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 10) {
-                Text("Project")
+                Text(copy.text(.project))
                     .font(.caption2.weight(.bold))
                     .textCase(.uppercase)
                     .foregroundStyle(.blue)
@@ -1057,14 +1078,14 @@ private struct HistoryProjectDetailView: View {
                 }
 
                 HStack(spacing: 8) {
-                    HistoryMetaPill(icon: "clock.arrow.circlepath", text: "\(project.sessionCount) sessions")
+                    HistoryMetaPill(icon: "clock.arrow.circlepath", text: copy.sessions(project.sessionCount))
                     HistoryMetaPill(icon: "cpu", text: project.modelSummary)
                 }
 
                 Button {
                     newTask(project)
                 } label: {
-                    Label("New task with this workspace label", systemImage: "plus")
+                    Label(copy.text(.newTaskWorkspaceLabel), systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -1079,16 +1100,16 @@ private struct HistoryProjectDetailView: View {
     }
 
     private var summaryCard: some View {
-        HistoryInfoCard(icon: "chart.bar.doc.horizontal", title: "Project Coverage", tint: .indigo) {
+        HistoryInfoCard(icon: "chart.bar.doc.horizontal", title: copy.text(.projectCoverage), tint: .indigo) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    DiagnosticsPill(icon: "text.bubble.fill", text: "\(project.fullTranscriptCount) full")
-                    DiagnosticsPill(icon: "lock.doc", text: "\(project.metadataOnlyCount) metadata")
+                    DiagnosticsPill(icon: "text.bubble.fill", text: copy.full(project.fullTranscriptCount))
+                    DiagnosticsPill(icon: "lock.doc", text: copy.metadata(project.metadataOnlyCount))
                 }
 
                 HStack(spacing: 8) {
-                    DiagnosticsPill(icon: "doc.plaintext", text: "\(project.transcriptItemCount) items")
-                    DiagnosticsPill(icon: "clock", text: "\(project.sessionCount) sessions")
+                    DiagnosticsPill(icon: "doc.plaintext", text: copy.items(project.transcriptItemCount))
+                    DiagnosticsPill(icon: "clock", text: copy.sessions(project.sessionCount))
                 }
 
                 if let latestSyncedAt = project.latestSyncedAt {
@@ -1102,7 +1123,7 @@ private struct HistoryProjectDetailView: View {
 
     private var sessionsList: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Sessions", systemImage: "list.bullet.rectangle")
+            Label(copy.text(.sessions), systemImage: "list.bullet.rectangle")
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.blue)
 
@@ -1160,6 +1181,7 @@ private struct HistorySessionDetailView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("Mobile.messageDensity") private var messageDensityRaw = MobileMessageDensity.compact.rawValue
     @AppStorage("Mobile.transcriptFontSize") private var transcriptFontSizeRaw = MobileTranscriptFontSize.standard.rawValue
+    @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
     @State private var isLoadingTranscript = false
     @State private var transcriptErrorMessage: String?
     @State private var transcriptSearchText = ""
@@ -1177,7 +1199,7 @@ private struct HistorySessionDetailView: View {
             .frame(maxWidth: 760, alignment: .leading)
         }
         .background(MobileTheme.screenBackground(colorScheme))
-        .navigationTitle("History")
+        .navigationTitle(copy.text(.history))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -1219,10 +1241,14 @@ private struct HistorySessionDetailView: View {
         MobileTranscriptFontSize(rawValue: transcriptFontSizeRaw) ?? .standard
     }
 
+    private var copy: MobileCopy {
+        MobileCopy(rawLanguage: languageRaw)
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
-                Text("Imported")
+                Text(copy.text(.imported))
                     .font(.caption2.weight(.bold))
                     .textCase(.uppercase)
                     .foregroundStyle(.blue)
@@ -1263,7 +1289,7 @@ private struct HistorySessionDetailView: View {
                 Button {
                     newTask(session)
                 } label: {
-                    Label("New task with this workspace label", systemImage: "plus")
+                    Label(copy.text(.newTaskWorkspaceLabel), systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -1284,17 +1310,17 @@ private struct HistorySessionDetailView: View {
     }
 
     private var metadataCard: some View {
-        HistoryInfoCard(icon: "list.bullet.rectangle", title: "Session Metadata", tint: .blue) {
+        HistoryInfoCard(icon: "list.bullet.rectangle", title: copy.text(.sessionMetadata), tint: .blue) {
             VStack(alignment: .leading, spacing: 12) {
-                HistoryDetailRow(label: "Workspace path", value: session.workspaceRoot.isEmpty ? "Unknown" : session.workspaceRoot)
-                HistoryDetailRow(label: "Session ID", value: session.codexSessionID)
-                HistoryDetailRow(label: "Source Mac", value: session.sourceDeviceID)
-                HistoryDetailRow(label: "Created", value: session.createdAt.formatted(date: .abbreviated, time: .shortened))
-                HistoryDetailRow(label: "Last updated", value: session.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                HistoryDetailRow(label: "Synced", value: session.syncedAt.formatted(date: .abbreviated, time: .shortened))
-                HistoryDetailRow(label: "Transcript", value: transcriptMetadataSummary)
+                HistoryDetailRow(label: copy.text(.workspacePath), value: session.workspaceRoot.isEmpty ? "Unknown" : session.workspaceRoot)
+                HistoryDetailRow(label: copy.text(.sessionID), value: session.codexSessionID)
+                HistoryDetailRow(label: copy.text(.sourceMac), value: session.sourceDeviceID)
+                HistoryDetailRow(label: copy.text(.created), value: session.createdAt.formatted(date: .abbreviated, time: .shortened))
+                HistoryDetailRow(label: copy.text(.lastUpdated), value: session.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                HistoryDetailRow(label: copy.text(.synced), value: session.syncedAt.formatted(date: .abbreviated, time: .shortened))
+                HistoryDetailRow(label: copy.text(.transcript), value: transcriptMetadataSummary)
                 if let fullTranscriptSyncedAt = session.fullTranscriptSyncedAt {
-                    HistoryDetailRow(label: "Transcript synced", value: fullTranscriptSyncedAt.formatted(date: .abbreviated, time: .shortened))
+                    HistoryDetailRow(label: copy.text(.transcriptSynced), value: fullTranscriptSyncedAt.formatted(date: .abbreviated, time: .shortened))
                 }
             }
             .padding(12)
@@ -1303,7 +1329,7 @@ private struct HistorySessionDetailView: View {
     }
 
     private var transcriptCard: some View {
-        HistoryInfoCard(icon: "bubble.left.and.text.bubble.right", title: "Full Transcript", tint: .indigo) {
+        HistoryInfoCard(icon: "bubble.left.and.text.bubble.right", title: copy.text(.fullTranscript), tint: .indigo) {
             transcriptContent
         }
     }
@@ -1314,7 +1340,7 @@ private struct HistorySessionDetailView: View {
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Checking for imported transcript...")
+                Text(copy.text(.checkingTranscript))
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -1327,13 +1353,13 @@ private struct HistorySessionDetailView: View {
                 Button {
                     Task { await loadTranscript(force: true) }
                 } label: {
-                    Label("Retry transcript download", systemImage: "arrow.clockwise")
+                    Label(copy.text(.retryTranscriptDownload), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
             }
         } else if session.hasImportedFullTranscript && transcriptItems.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Transcript is marked as imported, but no chunks are loaded on this device yet.")
+                Text(copy.text(.transcriptMarkedNoChunks))
                     .font(.headline.weight(.semibold))
                 Text("Expected \(session.fullTranscriptItemCount) readable items in \(session.fullTranscriptChunkCount) CloudKit chunks. Try syncing again; if it still stays empty, re-run transcript import on the Mac companion.")
                     .font(.subheadline)
@@ -1342,15 +1368,15 @@ private struct HistorySessionDetailView: View {
                 Button {
                     Task { await loadTranscript(force: true) }
                 } label: {
-                    Label("Check transcript again", systemImage: "arrow.clockwise")
+                    Label(copy.text(.checkTranscriptAgain), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
             }
         } else if transcriptItems.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Metadata-only session.")
+                Text(copy.text(.metadataOnlySession))
                     .font(.headline.weight(.semibold))
-                Text("This record only contains the session title, workspace, model, and timestamps. Open the Mac companion and import this session or run a bulk transcript import to make readable user, Codex, and tool messages appear here.")
+                Text(copy.text(.metadataOnlySessionBody))
                     .font(.subheadline)
                 .foregroundStyle(.secondary)
             }
@@ -1364,9 +1390,9 @@ private struct HistorySessionDetailView: View {
 
                 if filteredTranscriptItems.isEmpty {
                     ContentUnavailableView(
-                        "No transcript matches",
+                        copy.text(.noTranscriptMatches),
                         systemImage: "magnifyingglass",
-                        description: Text("Try another keyword, command, role, or tool name.")
+                        description: Text(copy.text(.noTranscriptMatchesDescription))
                     )
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -1403,7 +1429,7 @@ private struct HistorySessionDetailView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
 
-            TextField("Search transcript", text: $transcriptSearchText)
+            TextField(copy.text(.searchTranscript), text: $transcriptSearchText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
 
@@ -1425,8 +1451,8 @@ private struct HistorySessionDetailView: View {
     }
 
     private var privacyCard: some View {
-        HistoryInfoCard(icon: "lock.icloud", title: "Privacy Boundary", tint: .green) {
-            Text("By default, only metadata syncs. Full transcript text appears here only after you explicitly import selected or bulk sessions from the Mac companion, and it is stored in your private CloudKit zone.")
+        HistoryInfoCard(icon: "lock.icloud", title: copy.text(.privacyBoundary), tint: .green) {
+            Text(copy.text(.privacyBoundaryBody))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }

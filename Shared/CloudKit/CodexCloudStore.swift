@@ -965,6 +965,32 @@ final class CodexCloudStore {
         }
         applyDevice(record)
         _ = try await saveRecordHandlingServerChange(record, applying: applyDevice)
+        try await updateDeviceIndex(deviceID: device.id)
+    }
+
+    private func updateDeviceIndex(deviceID: String) async throws {
+        let recordID = CKRecord.ID(recordName: CloudSchema.RecordName.deviceIndex, zoneID: CloudSchema.zoneID)
+        let record: CKRecord
+        do {
+            record = try await database.record(for: recordID)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                record = CKRecord(recordType: CloudSchema.RecordType.deviceIndex, recordID: recordID)
+            } else {
+                throw error
+            }
+        }
+
+        let applyIndex: (CKRecord) -> Void = { record in
+            var deviceIDs = record[CloudSchema.Field.deviceIDs] as? [String] ?? []
+            if !deviceIDs.contains(deviceID) {
+                deviceIDs.append(deviceID)
+            }
+            record[CloudSchema.Field.deviceIDs] = deviceIDs as CKRecordValue
+            record[CloudSchema.Field.updatedAt] = Date() as CKRecordValue
+        }
+        applyIndex(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyIndex)
     }
 
     private func saveRecordHandlingServerChange(_ record: CKRecord, applying changes: (CKRecord) -> Void) async throws -> CKRecord {
@@ -1290,9 +1316,11 @@ final class CodexCloudStore {
             resultsLimit: 1_000,
             maxPages: Self.relayRefreshPageLimit
         )
+        let scannedDevices = records.compactMap { try? CodexDevice(record: $0) }
+        let indexedDevices = try await fetchIndexedDevices()
 
         return (
-            devices: records.compactMap { try? CodexDevice(record: $0) },
+            devices: mergeDevices(scannedDevices + indexedDevices + [currentDevice]),
             tasks: records.compactMap { try? CodexTask(record: $0) },
             events: records.compactMap { try? CodexTaskEvent(record: $0) },
             approvals: records.compactMap { try? CodexApproval(record: $0) }
@@ -1330,6 +1358,53 @@ final class CodexCloudStore {
             CloudSchema.Field.fullTranscriptChunkCount,
             CloudSchema.Field.fullTranscriptSyncedAt
         ]
+    }
+
+    private func fetchIndexedDevices() async throws -> [CodexDevice] {
+        let recordID = CKRecord.ID(recordName: CloudSchema.RecordName.deviceIndex, zoneID: CloudSchema.zoneID)
+        let record: CKRecord
+        do {
+            record = try await database.record(for: recordID)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return []
+            }
+            throw error
+        }
+
+        guard let deviceIDs = record[CloudSchema.Field.deviceIDs] as? [String],
+              !deviceIDs.isEmpty else {
+            return []
+        }
+
+        var devices: [CodexDevice] = []
+        let recordIDs = deviceIDs.map {
+            CKRecord.ID(recordName: $0, zoneID: CloudSchema.zoneID)
+        }
+        let results = try await database.records(for: recordIDs)
+        for recordID in recordIDs {
+            guard let result = results[recordID],
+                  case .success(let record) = result,
+                  let device = try? CodexDevice(record: record) else {
+                continue
+            }
+            devices.append(device)
+        }
+        return devices
+    }
+
+    private func mergeDevices(_ devices: [CodexDevice]) -> [CodexDevice] {
+        var devicesByID: [CodexDevice.ID: CodexDevice] = [:]
+        for device in devices {
+            guard let existingDevice = devicesByID[device.id] else {
+                devicesByID[device.id] = device
+                continue
+            }
+            if device.lastSeenAt > existingDevice.lastSeenAt {
+                devicesByID[device.id] = device
+            }
+        }
+        return devicesByID.values.sorted { $0.lastSeenAt > $1.lastSeenAt }
     }
 
     private func fetchHistorySessions() async throws -> [CodexHistorySession] {
