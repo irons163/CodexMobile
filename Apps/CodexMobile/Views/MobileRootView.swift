@@ -58,6 +58,11 @@ struct MobileRootView: View {
         store.historySessions.compactMap(\.fullTranscriptSyncedAt).max()
     }
 
+    private var isHistoryPlaceholderLoading: Bool {
+        store.isHistorySyncing
+            || (store.backendMode == .cloudKit && store.historySessions.isEmpty && store.lastSyncReport == nil)
+    }
+
     private var shouldShowDefaultDetailSelection: Bool {
         horizontalSizeClass == .regular
     }
@@ -192,7 +197,9 @@ struct MobileRootView: View {
 
             Section {
                 if store.historySessions.isEmpty {
-                    EmptyHistoryCard()
+                    EmptyHistoryCard(isLoading: isHistoryPlaceholderLoading) {
+                        Task { await store.syncNow(includeHistory: true) }
+                    }
                         .listCardRow()
                 } else {
                     HistoryFilterControl(
@@ -847,14 +854,35 @@ private struct EmptyTasksCard: View {
 }
 
 private struct EmptyHistoryCard: View {
+    let isLoading: Bool
+    let syncHistory: () -> Void
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("No Mac history imported", systemImage: "clock.badge.questionmark")
-                .font(.headline.weight(.bold))
+            if isLoading {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading Mac history")
+                        .font(.headline.weight(.bold))
+                }
 
-            Text("Open the macOS companion and run Import Metadata to sync Codex session titles, workspaces, models, and timestamps through CloudKit.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                Text("Cached sessions will appear immediately on future launches. This refresh is pulling the CloudKit history index now.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("No Mac history loaded", systemImage: "clock.badge.questionmark")
+                    .font(.headline.weight(.bold))
+
+                Text("History is stored in CloudKit and may still be loading after an app update. Sync now to fetch imported Codex session titles, workspaces, models, and timestamps.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Button(action: syncHistory) {
+                    Label("Sync history", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .dashboardCard()
     }

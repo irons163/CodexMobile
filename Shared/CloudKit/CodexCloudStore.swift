@@ -175,6 +175,7 @@ final class CodexCloudStore {
     private static let relayRefreshPageLimit = 25
     private static let relayIndexLimit = 2_000
     private static let historyIndexLimit = 5_000
+    private static let historySessionsCacheKey = "CodexCloudStore.historySessions.v1"
 
     private struct RelayIndexSnapshot {
         var deviceIDs: [String] = []
@@ -199,6 +200,7 @@ final class CodexCloudStore {
     private(set) var historySessions: [CodexHistorySession] = []
     private(set) var historyTranscriptChunks: [CodexHistoryTranscriptChunk] = []
     private(set) var isSyncing = false
+    private(set) var isHistorySyncing = false
     private(set) var lastErrorMessage: String?
     private(set) var backendMode: CodexCloudBackendMode = .cloudKit
     private(set) var statusMessage: String?
@@ -216,6 +218,7 @@ final class CodexCloudStore {
         self.role = role
         self.container = CKContainer(identifier: CloudSchema.containerIdentifier)
         self.database = container.privateCloudDatabase
+        self.historySessions = Self.loadCachedHistorySessions()
     }
 
     var currentDevice: CodexDevice {
@@ -260,6 +263,14 @@ final class CodexCloudStore {
             return
         }
 
+        if includeHistory {
+            isHistorySyncing = true
+        }
+        defer {
+            if includeHistory {
+                isHistorySyncing = false
+            }
+        }
         beginSyncDisplay(timeout: includeHistory ? .seconds(15) : .seconds(8))
         defer { endSyncDisplay() }
 
@@ -271,6 +282,7 @@ final class CodexCloudStore {
         approvals = records.approvals.sorted { $0.updatedAt > $1.updatedAt }
         if includeHistory {
             historySessions = try await fetchHistorySessions().sorted { $0.updatedAt > $1.updatedAt }
+            cacheHistorySessions()
         }
         lastErrorMessage = nil
         statusMessage = nil
@@ -318,7 +330,7 @@ final class CodexCloudStore {
         tasks = []
         events = []
         approvals = []
-        historySessions = []
+        historySessions = Self.loadCachedHistorySessions()
         historyTranscriptChunks = []
         lastSyncReport = nil
 
@@ -832,6 +844,20 @@ final class CodexCloudStore {
             sessionsByID[session.id] = session
         }
         historySessions = sessionsByID.values.sorted { $0.updatedAt > $1.updatedAt }
+        cacheHistorySessions()
+    }
+
+    private func cacheHistorySessions() {
+        guard let data = try? JSONEncoder().encode(historySessions) else { return }
+        UserDefaults.standard.set(data, forKey: Self.historySessionsCacheKey)
+    }
+
+    private static func loadCachedHistorySessions() -> [CodexHistorySession] {
+        guard let data = UserDefaults.standard.data(forKey: historySessionsCacheKey),
+              let sessions = try? JSONDecoder().decode([CodexHistorySession].self, from: data) else {
+            return []
+        }
+        return sessions.sorted { $0.updatedAt > $1.updatedAt }
     }
 
 
@@ -887,6 +913,7 @@ final class CodexCloudStore {
         historySessions[index].fullTranscriptSyncedAt = syncedAt
         let updatedSession = historySessions[index]
         historySessions.sort { $0.updatedAt > $1.updatedAt }
+        cacheHistorySessions()
 
         guard backendMode == .cloudKit else { return }
 
