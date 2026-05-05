@@ -1,4 +1,5 @@
 import CloudKit
+import Darwin
 import Foundation
 
 private let machServiceName = "com.phil.CodexMacHelper"
@@ -199,7 +200,7 @@ private final class CodexHelperRunner {
             while process.isRunning && Date() < deadline {
                 if shouldCancel() || isCancellationRequested(taskID: request.taskID) {
                     markCancellationRequested(taskID: request.taskID)
-                    process.terminate()
+                    terminateProcess(process)
                     break
                 }
                 Thread.sleep(forTimeInterval: 0.2)
@@ -210,7 +211,7 @@ private final class CodexHelperRunner {
             }
 
             if process.isRunning {
-                process.terminate()
+                terminateProcess(process)
                 throw CodexMacHelperError.timedOut(request.timeoutSeconds)
             }
 
@@ -258,6 +259,24 @@ private final class CodexHelperRunner {
         guard process?.isRunning == true else { return false }
         process?.terminate()
         return true
+    }
+
+    private func terminateProcess(_ process: Process, gracePeriod: TimeInterval = 2) {
+        guard process.isRunning else { return }
+        process.terminate()
+
+        let deadline = Date().addingTimeInterval(gracePeriod)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+
+        guard process.isRunning else { return }
+        kill(process.processIdentifier, SIGKILL)
+
+        let killDeadline = Date().addingTimeInterval(1)
+        while process.isRunning && Date() < killDeadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     private func register(_ process: Process, taskID: String) {
