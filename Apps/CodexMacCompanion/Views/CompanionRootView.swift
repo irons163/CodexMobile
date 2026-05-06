@@ -1053,8 +1053,9 @@ private struct TaskActivityDisplay: Identifiable {
         return latestEvent.map(TaskActivityDisplay.init)
     }
 
-    static func recent(task: CodexTask, events: [CodexTaskEvent]) -> [TaskActivityDisplay] {
-        let recentEvents = Array(events.suffix(8).reversed()).map(TaskActivityDisplay.init)
+    static func timeline(task: CodexTask, events: [CodexTaskEvent], limit: Int?) -> [TaskActivityDisplay] {
+        let visibleEvents = limit.map { Array(events.suffix($0)) } ?? events
+        let recentEvents = visibleEvents.reversed().map(TaskActivityDisplay.init)
         guard let fallback = statusFallback(for: task, latestEvent: events.last) else {
             return recentEvents
         }
@@ -1148,8 +1149,11 @@ private struct CompanionRunningTasksView: View {
 }
 
 private struct CompanionTaskActivityView: View {
+    private static let recentActivityLimit = 8
     let task: CodexTask
     let events: [CodexTaskEvent]
+    @State private var showsAllActivity = false
+    @State private var expandedActivityIDs: Set<TaskActivityDisplay.ID> = []
 
     private var latestActivity: TaskActivityDisplay? {
         TaskActivityDisplay.latest(task: task, events: events)
@@ -1163,8 +1167,20 @@ private struct CompanionTaskActivityView: View {
         return Date().timeIntervalSince(latestActivity.createdAt) > 60
     }
 
-    private var recentActivity: [TaskActivityDisplay] {
-        TaskActivityDisplay.recent(task: task, events: events)
+    private var visibleActivity: [TaskActivityDisplay] {
+        TaskActivityDisplay.timeline(
+            task: task,
+            events: events,
+            limit: showsAllActivity ? nil : Self.recentActivityLimit
+        )
+    }
+
+    private var hiddenActivityCount: Int {
+        max(0, events.count - Self.recentActivityLimit)
+    }
+
+    private var activityCountText: String {
+        events.count == 1 ? "1 event" : "\(events.count) events"
     }
 
     var body: some View {
@@ -1193,7 +1209,7 @@ private struct CompanionTaskActivityView: View {
                     .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            if recentActivity.isEmpty {
+            if visibleActivity.isEmpty {
                 Text("No activity has been written for this task yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1201,31 +1217,84 @@ private struct CompanionTaskActivityView: View {
                     .padding(12)
                     .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(recentActivity) { activity in
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: activity.kind.activityIcon)
-                                .foregroundStyle(activity.kind.activityTint)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(activity.message)
-                                    .font(.caption)
-                                    .textSelection(.enabled)
-                                HStack(spacing: 6) {
-                                    Text(activity.createdAt, style: .relative)
-                                    if activity.isSynthetic {
-                                        Text("from task status")
-                                    }
-                                }
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            }
+                HStack(spacing: 10) {
+                    Text(activityCountText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if hiddenActivityCount > 0 {
+                        Button(showsAllActivity ? "Show recent only" : "Show \(hiddenActivityCount) earlier events") {
+                            showsAllActivity.toggle()
                         }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(visibleActivity) { activity in
+                        CompanionTaskActivityRow(
+                            activity: activity,
+                            isExpanded: expandedActivityIDs.contains(activity.id),
+                            onToggleExpanded: { toggleActivityExpansion(activity.id) }
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .onChange(of: task.id) {
+            showsAllActivity = false
+            expandedActivityIDs.removeAll()
+        }
+    }
+
+    private func toggleActivityExpansion(_ activityID: TaskActivityDisplay.ID) {
+        if expandedActivityIDs.contains(activityID) {
+            expandedActivityIDs.remove(activityID)
+        } else {
+            expandedActivityIDs.insert(activityID)
+        }
+    }
+}
+
+private struct CompanionTaskActivityRow: View {
+    let activity: TaskActivityDisplay
+    let isExpanded: Bool
+    let onToggleExpanded: () -> Void
+
+    private var isLong: Bool {
+        activity.message.count > 420 || activity.message.split(separator: "\n", omittingEmptySubsequences: false).count > 8
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: activity.kind.activityIcon)
+                .foregroundStyle(activity.kind.activityTint)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(activity.message)
+                    .font(.caption)
+                    .lineLimit(isExpanded || !isLong ? nil : 6)
+                    .textSelection(.enabled)
+
+                HStack(spacing: 6) {
+                    Text(activity.createdAt, style: .relative)
+                    if activity.isSynthetic {
+                        Text("from task status")
+                    }
+                    if isLong {
+                        Button(isExpanded ? "Show less" : "Show full output") {
+                            onToggleExpanded()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             }
         }
     }
