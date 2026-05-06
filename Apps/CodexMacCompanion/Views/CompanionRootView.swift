@@ -1152,6 +1152,7 @@ private struct CompanionTaskActivityView: View {
     private static let recentActivityLimit = 8
     let task: CodexTask
     let events: [CodexTaskEvent]
+    @State private var isActivityExpanded = true
     @State private var showsAllActivity = false
     @State private var expandedActivityIDs: Set<TaskActivityDisplay.ID> = []
 
@@ -1185,14 +1186,54 @@ private struct CompanionTaskActivityView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Label("Task Activity", systemImage: "waveform.path.ecg")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(task.id)
-                    .font(.caption2.monospaced())
+            header
+
+            if isActivityExpanded {
+                expandedContent
+            } else {
+                collapsedSummary
+            }
+        }
+        .animation(.default, value: isActivityExpanded)
+        .onChange(of: task.id) {
+            isActivityExpanded = true
+            showsAllActivity = false
+            expandedActivityIDs.removeAll()
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Button {
+                isActivityExpanded.toggle()
+            } label: {
+                Image(systemName: isActivityExpanded ? "chevron.down.circle.fill" : "chevron.right.circle.fill")
+                    .imageScale(.medium)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help(isActivityExpanded ? "Collapse task activity" : "Expand task activity")
+            .accessibilityLabel(isActivityExpanded ? "Collapse task activity" : "Expand task activity")
+
+            Label("Task Activity", systemImage: "waveform.path.ecg")
+                .font(.subheadline.weight(.semibold))
+
+            if !events.isEmpty {
+                Text(activityCountText)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Spacer()
+
+            Text(task.id)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var expandedContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
 
             HStack(spacing: 8) {
                 CompanionPill(icon: "folder", text: task.workspaceAlias)
@@ -1245,10 +1286,34 @@ private struct CompanionTaskActivityView: View {
                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .onChange(of: task.id) {
-            showsAllActivity = false
-            expandedActivityIDs.removeAll()
+    }
+
+    private var collapsedSummary: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: latestActivity?.kind.activityIcon ?? task.status.activityIcon)
+                .foregroundStyle(latestActivity?.kind.activityTint ?? .secondary)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(latestActivity?.message ?? "No activity has been written for this task yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+
+                HStack(spacing: 6) {
+                    Text(task.workspaceAlias)
+                    Text(task.status.title)
+                    Text("Updated \(task.updatedAt.formatted(date: .omitted, time: .shortened))")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func toggleActivityExpansion(_ activityID: TaskActivityDisplay.ID) {
