@@ -4,6 +4,9 @@ struct TaskDetailView: View {
     let task: CodexTask
     let events: [CodexTaskEvent]
     let approval: CodexApproval?
+    let isSyncing: Bool
+    let syncStatusMessage: String?
+    let onSyncNow: @MainActor () async -> Void
     let onCancelTask: @MainActor (CodexTask) async -> Void
     let onApprovalResponse: @MainActor (CodexApproval, CodexApprovalStatus) async -> Void
 
@@ -31,6 +34,15 @@ struct TaskDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(MobileTheme.screenBackground(colorScheme), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                TaskSyncToolbarStatus(
+                    isSyncing: isSyncing,
+                    statusMessage: syncStatusMessage,
+                    syncNow: onSyncNow
+                )
+            }
+        }
         .confirmationDialog(
             "Cancel Task?",
             isPresented: $isShowingCancelConfirmation,
@@ -176,10 +188,19 @@ struct TaskDetailView: View {
                 .padding(.top, 4)
 
             if events.isEmpty {
-                ContentUnavailableView("No Events", systemImage: "clock", description: Text("The Mac companion has not written any updates yet."))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                    .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                ContentUnavailableView {
+                    Label("No Events", systemImage: isSyncing ? "arrow.triangle.2.circlepath" : "clock")
+                } description: {
+                    Text(isSyncing ? "Checking CloudKit for new task activity..." : "The Mac companion has not written any updates yet.")
+                } actions: {
+                    if isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+                .background(MobileTheme.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(events) { event in
@@ -232,6 +253,49 @@ struct TaskDetailView: View {
             return "This asks the Mac helper to stop Codex and marks the task cancelled."
         }
         return "This marks the task cancelled before the Mac starts executor access."
+    }
+}
+
+private struct TaskSyncToolbarStatus: View {
+    let isSyncing: Bool
+    let statusMessage: String?
+    let syncNow: @MainActor () async -> Void
+    @State private var isSyncRequestInFlight = false
+
+    private var statusText: String {
+        if isSyncing {
+            return "Syncing"
+        }
+        return "Sync"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if isSyncing {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(statusText)
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(statusMessage ?? "Syncing task updates")
+            }
+
+            Button {
+                guard !isSyncRequestInFlight else { return }
+                isSyncRequestInFlight = true
+                Task { @MainActor in
+                    await syncNow()
+                    isSyncRequestInFlight = false
+                }
+            } label: {
+                Image(systemName: isSyncRequestInFlight ? "hourglass" : "arrow.clockwise")
+            }
+            .disabled(isSyncing || isSyncRequestInFlight)
+            .help(statusMessage ?? "Sync task updates")
+            .accessibilityLabel("Sync task updates")
+        }
     }
 }
 
@@ -465,6 +529,9 @@ extension TaskDetailView {
                 task: sampleTask,
                 events: sampleEvents,
                 approval: sampleApproval,
+                isSyncing: true,
+                syncStatusMessage: "Refreshing task activity...",
+                onSyncNow: {},
                 onCancelTask: { _ in },
                 onApprovalResponse: { _, _ in }
             )

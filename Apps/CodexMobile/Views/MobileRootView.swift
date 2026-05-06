@@ -321,6 +321,11 @@ struct MobileRootView: View {
                 task: selectedTask,
                 events: store.events(for: selectedTask.id),
                 approval: store.approval(for: selectedTask.id),
+                isSyncing: store.isSyncing,
+                syncStatusMessage: store.statusMessage,
+                onSyncNow: {
+                    await store.syncNow(includeHistory: false)
+                },
                 onCancelTask: { task in
                     await store.cancelTask(taskID: task.id)
                 },

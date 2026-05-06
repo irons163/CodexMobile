@@ -490,6 +490,7 @@ private final class BackgroundCloudAgent {
     private var didPrepareCloudKit = false
     private var didBackfillRelayIndex = false
     private var lastHeartbeatAt: Date?
+    private var nextCloudKitPollAllowedAt: Date?
     private var cachedRecordsByType: [String: [CKRecord.ID: CKRecord]] = [:]
     private var zoneChangeToken: CKServerChangeToken?
 
@@ -506,6 +507,11 @@ private final class BackgroundCloudAgent {
 
     private func tick() async {
         do {
+            if let nextCloudKitPollAllowedAt, Date() < nextCloudKitPollAllowedAt {
+                NSLog("CodexMacHelper CloudKit polling paused until %@", nextCloudKitPollAllowedAt.formatted(date: .omitted, time: .shortened))
+                return
+            }
+
             let configuration = try CodexBackgroundAgentConfiguration.load()
             guard configuration.schemaVersion == CodexHelperProtocol.schemaVersion else {
                 throw BackgroundAgentError.invalidConfiguration
@@ -535,6 +541,7 @@ private final class BackgroundCloudAgent {
         } catch CocoaError.fileReadNoSuchFile {
             return
         } catch {
+            recordCloudKitBackoffIfNeeded(for: error)
             NSLog("CodexMacHelper background polling failed: %@", error.localizedDescription)
         }
     }
@@ -1145,6 +1152,25 @@ private final class BackgroundCloudAgent {
     private func resetRecordCache() {
         cachedRecordsByType = [:]
         zoneChangeToken = nil
+    }
+
+    private func recordCloudKitBackoffIfNeeded(for error: any Error) {
+        guard let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) else { return }
+        let retryAt = Date().addingTimeInterval(retryAfterSeconds)
+        nextCloudKitPollAllowedAt = retryAt
+        NSLog("CodexMacHelper CloudKit throttled; polling will resume after %@", retryAt.formatted(date: .omitted, time: .shortened))
+    }
+
+    private func cloudKitRetryAfterSeconds(for error: any Error) -> TimeInterval? {
+        guard let cloudError = error as? CKError else { return nil }
+        switch cloudError.code {
+        case .requestRateLimited, .serviceUnavailable, .zoneBusy:
+            let retryAfter = cloudError.retryAfterSeconds
+                ?? (cloudError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
+            return max(30, retryAfter ?? 30)
+        default:
+            return nil
+        }
     }
 
     private func isChangeTokenExpired(_ error: Error) -> Bool {

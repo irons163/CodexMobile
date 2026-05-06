@@ -81,6 +81,17 @@ enum CloudKitRecordFetchError: Error, LocalizedError, Sendable {
     }
 }
 
+enum CloudKitBackoffError: Error, LocalizedError, Sendable {
+    case throttled(until: Date)
+
+    var errorDescription: String? {
+        switch self {
+        case .throttled(let date):
+            "CloudKit is throttling requests. Retrying after \(date.formatted(date: .omitted, time: .shortened))."
+        }
+    }
+}
+
 private struct CloudRecordZoneChangesPage: @unchecked Sendable {
     var modificationResultsByID: [CKRecord.ID: Result<CKDatabase.RecordZoneChange.Modification, any Error>]
     var deletions: [CKDatabase.RecordZoneChange.Deletion]
@@ -279,6 +290,7 @@ final class CodexCloudStore {
             refreshSimulatorDemoDevices()
             return
         }
+        try enforceCloudKitBackoff()
         guard !isRefreshInFlight else { return }
         isRefreshInFlight = true
         defer { isRefreshInFlight = false }
@@ -333,24 +345,13 @@ final class CodexCloudStore {
     }
 
     func syncNow(includeHistory: Bool = true) async {
-        if let nextSyncAllowedAt, Date() < nextSyncAllowedAt {
-            statusMessage = "CloudKit is throttling requests. Retrying after \(nextSyncAllowedAt.formatted(date: .omitted, time: .shortened))."
-            return
-        }
-
         do {
             try await refreshAll(includeHistory: includeHistory)
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit sync failed in the simulator: \(error.localizedDescription)") {
                 return
             }
-            if let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) {
-                let retryAt = Date().addingTimeInterval(retryAfterSeconds)
-                nextSyncAllowedAt = retryAt
-                statusMessage = "CloudKit is throttling requests. Retrying after \(retryAt.formatted(date: .omitted, time: .shortened))."
-            }
-            lastErrorMessage = error.localizedDescription
-            recordSyncFailure(operation: "Refresh", includeHistory: includeHistory, error: error)
+            handleCloudKitSyncError(error, operation: "Refresh", includeHistory: includeHistory)
         }
     }
 
@@ -373,13 +374,52 @@ final class CodexCloudStore {
         await bootstrap()
     }
 
+    private func enforceCloudKitBackoff() throws {
+        guard let nextSyncAllowedAt, Date() < nextSyncAllowedAt else { return }
+        let message = cloudKitBackoffMessage(until: nextSyncAllowedAt)
+        statusMessage = message
+        lastErrorMessage = message
+        throw CloudKitBackoffError.throttled(until: nextSyncAllowedAt)
+    }
+
+    private func handleCloudKitSyncError(
+        _ error: any Error,
+        operation: String,
+        includeHistory: Bool
+    ) {
+        if let retryAt = recordCloudKitBackoffIfNeeded(for: error) {
+            lastErrorMessage = cloudKitBackoffMessage(until: retryAt)
+        } else {
+            lastErrorMessage = error.localizedDescription
+        }
+        recordSyncFailure(operation: operation, includeHistory: includeHistory, error: error)
+    }
+
+    @discardableResult
+    private func recordCloudKitBackoffIfNeeded(for error: any Error) -> Date? {
+        if case CloudKitBackoffError.throttled(let retryAt) = error {
+            statusMessage = cloudKitBackoffMessage(until: retryAt)
+            return retryAt
+        }
+        guard let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) else { return nil }
+        let retryAt = Date().addingTimeInterval(retryAfterSeconds)
+        nextSyncAllowedAt = retryAt
+        statusMessage = cloudKitBackoffMessage(until: retryAt)
+        return retryAt
+    }
+
+    private func cloudKitBackoffMessage(until retryAt: Date) -> String {
+        "CloudKit is throttling requests. Retrying after \(retryAt.formatted(date: .omitted, time: .shortened))."
+    }
+
     private func cloudKitRetryAfterSeconds(for error: any Error) -> TimeInterval? {
         guard let cloudError = error as? CKError else { return nil }
 
         switch cloudError.code {
         case .requestRateLimited, .serviceUnavailable, .zoneBusy:
-            let retryAfter = (cloudError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
-            return max(5, retryAfter ?? 15)
+            let retryAfter = cloudError.retryAfterSeconds
+                ?? (cloudError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
+            return max(30, retryAfter ?? 30)
         default:
             return nil
         }
@@ -392,13 +432,13 @@ final class CodexCloudStore {
         }
 
         do {
+            try enforceCloudKitBackoff()
             try await upsertCurrentDevice()
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit heartbeat failed in the simulator: \(error.localizedDescription)") {
                 return
             }
-            lastErrorMessage = error.localizedDescription
-            recordSyncFailure(operation: "Heartbeat", includeHistory: false, error: error)
+            handleCloudKitSyncError(error, operation: "Heartbeat", includeHistory: false)
         }
     }
 
@@ -429,6 +469,7 @@ final class CodexCloudStore {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit task creation failed in the simulator: \(error.localizedDescription)") {
                 return createSimulatorDemoTask(prompt: prompt, targetDeviceID: targetDeviceID, workspaceAlias: workspaceAlias)
             }
+            _ = recordCloudKitBackoffIfNeeded(for: error)
             throw error
         }
         return task
@@ -872,6 +913,7 @@ final class CodexCloudStore {
         do {
             try await updateApprovalStatus(approvalID: approvalID, status: status)
         } catch {
+            _ = recordCloudKitBackoffIfNeeded(for: error)
             lastErrorMessage = error.localizedDescription
         }
     }
@@ -889,6 +931,7 @@ final class CodexCloudStore {
                 _ = try? await updateApprovalStatus(approvalID: pendingApproval.id, status: .rejected)
             }
         } catch {
+            _ = recordCloudKitBackoffIfNeeded(for: error)
             lastErrorMessage = error.localizedDescription
         }
     }
