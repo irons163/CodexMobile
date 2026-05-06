@@ -4,7 +4,7 @@ import Observation
 @MainActor
 @Observable
 final class CompanionAgent {
-    private static let staleRunningTaskAge: TimeInterval = 15 * 60
+    private static let staleRunningTaskAge = CodexHelperProtocol.staleRunningTaskRecoverySeconds
 
     private(set) var isRunning = false
     private(set) var lastTick: Date?
@@ -29,7 +29,7 @@ final class CompanionAgent {
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(15))
             }
         }
     }
@@ -52,11 +52,11 @@ final class CompanionAgent {
 
     private func recoverStaleRunningTasks() async {
         let cutoff = Date().addingTimeInterval(-Self.staleRunningTaskAge)
-        for task in store.staleRunningTasksForCurrentDevice(olderThan: cutoff) {
+        for task in store.recoverableStaleRunningTasks(olderThan: cutoff) {
             _ = try? await store.appendEvent(
                 taskID: task.id,
                 kind: .error,
-                message: "Mac companion marked this task failed after it was left running for more than 15 minutes."
+                message: "Mac companion marked this task failed after it was left running with no helper response for more than \(Int(Self.staleRunningTaskAge / 60)) minutes."
             )
             _ = try? await store.updateTaskStatus(taskID: task.id, status: .failed, onlyIfCurrent: [.running])
         }
@@ -140,13 +140,30 @@ final class CompanionAgent {
             )
             guard didStart else { return }
 
+            try await store.appendEvent(
+                taskID: task.id,
+                kind: .log,
+                message: "Mac companion started \(approval.executionMode.title) for workspace '\(task.workspaceAlias)'."
+            )
+            if approval.executionMode == .codexCLI {
+                try await store.appendEvent(
+                    taskID: task.id,
+                    kind: .log,
+                    message: "Waiting for Codex helper response. CLI output is written when codex exec returns."
+                )
+            }
+
             let cancellationFlag = CodexTaskCancellationFlag()
             let cancellationMonitor = startCancellationMonitor(
                 taskID: task.id,
                 approval: approval,
                 cancellationFlag: cancellationFlag
             )
-            defer { cancellationMonitor.cancel() }
+            let progressReporter = startProgressReporter(task: task, approval: approval)
+            defer {
+                cancellationMonitor.cancel()
+                progressReporter.cancel()
+            }
 
             try await runApprovedExecutor(task: task, approval: approval) { message in
                 try await store.appendEvent(taskID: task.id, kind: .log, message: message)
@@ -214,6 +231,32 @@ final class CompanionAgent {
                 }
 
                 try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func startProgressReporter(task: CodexTask, approval: CodexApproval) -> Task<Void, Never> {
+        Task { @MainActor in
+            var heartbeat = 1
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+
+                do {
+                    guard try await store.latestTaskStatus(taskID: task.id) == .running else { return }
+                    _ = try? await store.appendEvent(
+                        taskID: task.id,
+                        kind: .log,
+                        message: "\(approval.executionMode.title) still running for workspace '\(task.workspaceAlias)' (\(heartbeat * 15)s elapsed)."
+                    )
+                    heartbeat += 1
+                } catch {
+                    _ = try? await store.appendEvent(
+                        taskID: task.id,
+                        kind: .error,
+                        message: "Progress reporter failed: \(error.localizedDescription)"
+                    )
+                }
             }
         }
     }

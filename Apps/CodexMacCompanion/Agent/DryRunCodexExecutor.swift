@@ -82,7 +82,11 @@ struct CodexCLIExecutor {
         configuration: CompanionExecutorConfiguration,
         event: (String) async throws -> Void
     ) async throws {
-        let request = configuration.helperRequest(taskID: task.id, prompt: task.prompt, timeoutSeconds: 600)
+        let request = configuration.helperRequest(
+            taskID: task.id,
+            prompt: task.prompt,
+            timeoutSeconds: CodexHelperProtocol.defaultExecutionTimeoutSeconds
+        )
         _ = try request.validatedWorkspacePath()
 
         try await event("Sending restricted helper request for '\(request.workspaceRoot)' with \(configuration.sandboxMode.title) sandbox.")

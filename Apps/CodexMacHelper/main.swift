@@ -133,7 +133,116 @@ private final class BackgroundTaskCancellationWatcher: @unchecked Sendable {
     }
 }
 
-private final class CodexHelperRunner {
+private final class CodexHelperEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [CodexHelperEvent] = []
+
+    func append(_ event: CodexHelperEvent) {
+        lock.lock()
+        events.append(event)
+        lock.unlock()
+    }
+
+    func snapshot() -> [CodexHelperEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+}
+
+private final class CodexProcessOutputStreamer: @unchecked Sendable {
+    private let taskID: String
+    private let prefix: String?
+    private let emit: @Sendable (CodexHelperEvent) -> Void
+    private let group = DispatchGroup()
+    private let lock = NSLock()
+    private var buffer = ""
+    private var lastFlushAt = Date()
+
+    init(
+        taskID: String,
+        prefix: String? = nil,
+        emit: @escaping @Sendable (CodexHelperEvent) -> Void
+    ) {
+        self.taskID = taskID
+        self.prefix = prefix
+        self.emit = emit
+    }
+
+    func start(reading fileHandle: FileHandle) {
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            while true {
+                let data = fileHandle.readData(ofLength: 4096)
+                if data.isEmpty { break }
+                self.append(data)
+            }
+            self.flush()
+            self.group.leave()
+        }
+    }
+
+    func waitUntilFinished() {
+        group.wait()
+    }
+
+    private func append(_ data: Data) {
+        let text = String(decoding: data, as: UTF8.self)
+        let event = lock.withLock { () -> CodexHelperEvent? in
+            buffer += text
+            guard shouldFlush else { return nil }
+            return makeEventFromBuffer()
+        }
+        if let event {
+            emit(event)
+        }
+    }
+
+    private func flush() {
+        let event = lock.withLock { () -> CodexHelperEvent? in
+            makeEventFromBuffer()
+        }
+        if let event {
+            emit(event)
+        }
+    }
+
+    private var shouldFlush: Bool {
+        buffer.count >= 2_000 ||
+        buffer.contains("\n") ||
+        Date().timeIntervalSince(lastFlushAt) >= 1.5
+    }
+
+    private func makeEventFromBuffer() -> CodexHelperEvent? {
+        let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        buffer.removeAll(keepingCapacity: true)
+        lastFlushAt = Date()
+        guard !trimmed.isEmpty else { return nil }
+
+        let message: String
+        if let prefix {
+            message = "\(prefix):\n\(trimForEvent(trimmed))"
+        } else {
+            message = trimForEvent(trimmed)
+        }
+        return CodexHelperEvent(kind: .output, taskID: taskID, message: message, exitCode: nil)
+    }
+
+    private func trimForEvent(_ text: String) -> String {
+        guard text.count > 4_000 else { return text }
+        return "\(text.prefix(4_000))\n... output truncated ..."
+    }
+}
+
+private extension NSLock {
+    func withLock<T>(_ operation: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return operation()
+    }
+}
+
+private final class CodexHelperRunner: @unchecked Sendable {
     private let encoder: JSONEncoder
     private let processLock = NSLock()
     private var runningProcesses: [String: Process] = [:]
@@ -159,13 +268,18 @@ private final class CodexHelperRunner {
 
     func run(
         request: CodexHelperExecutionRequest,
-        shouldCancel: () -> Bool = { false }
+        shouldCancel: @escaping @Sendable () -> Bool = { false },
+        streamEvent: (@Sendable (CodexHelperEvent) -> Void)? = nil
     ) -> [CodexHelperEvent] {
-        var events: [CodexHelperEvent] = []
+        let events = CodexHelperEventLog()
+        let emit: @Sendable (CodexHelperEvent) -> Void = { event in
+            events.append(event)
+            streamEvent?(event)
+        }
 
         do {
             let workspace = try validate(request)
-            events.append(CodexHelperEvent(
+            emit(CodexHelperEvent(
                 kind: .started,
                 taskID: request.taskID,
                 message: "Starting codex exec in \(workspace) with \(request.sandboxMode) sandbox.",
@@ -193,51 +307,64 @@ private final class CodexHelperRunner {
                 throw CodexMacHelperError.launchFailed(error.localizedDescription)
             }
 
+            let outputStreamer = CodexProcessOutputStreamer(taskID: request.taskID, emit: emit)
+            let errorStreamer = CodexProcessOutputStreamer(taskID: request.taskID, prefix: "stderr", emit: emit)
+            outputStreamer.start(reading: outputPipe.fileHandleForReading)
+            errorStreamer.start(reading: errorPipe.fileHandleForReading)
+
             register(process, taskID: request.taskID)
             defer { unregisterProcess(taskID: request.taskID) }
 
             let deadline = Date().addingTimeInterval(max(1, request.timeoutSeconds))
+            var heartbeat = 1
+            var nextHeartbeatAt = Date().addingTimeInterval(15)
             while process.isRunning && Date() < deadline {
                 if shouldCancel() || isCancellationRequested(taskID: request.taskID) {
                     markCancellationRequested(taskID: request.taskID)
                     terminateProcess(process)
                     break
                 }
+                if Date() >= nextHeartbeatAt {
+                    emit(CodexHelperEvent(
+                        kind: .output,
+                        taskID: request.taskID,
+                        message: "Codex CLI still running in \(workspace) (\(heartbeat * 15)s elapsed).",
+                        exitCode: nil
+                    ))
+                    heartbeat += 1
+                    nextHeartbeatAt = Date().addingTimeInterval(15)
+                }
                 Thread.sleep(forTimeInterval: 0.2)
             }
 
             if isCancellationRequested(taskID: request.taskID) {
+                outputStreamer.waitUntilFinished()
+                errorStreamer.waitUntilFinished()
                 throw CodexMacHelperError.cancelled
             }
 
             if process.isRunning {
                 terminateProcess(process)
+                outputStreamer.waitUntilFinished()
+                errorStreamer.waitUntilFinished()
                 throw CodexMacHelperError.timedOut(request.timeoutSeconds)
             }
 
-            let output = String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let errorOutput = String(data: errorPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-
-            if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                events.append(CodexHelperEvent(kind: .output, taskID: request.taskID, message: trimForEvent(output), exitCode: nil))
-            }
-
-            if !errorOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                events.append(CodexHelperEvent(kind: .output, taskID: request.taskID, message: trimForEvent(errorOutput), exitCode: nil))
-            }
+            outputStreamer.waitUntilFinished()
+            errorStreamer.waitUntilFinished()
 
             guard process.terminationStatus == 0 else {
                 throw CodexMacHelperError.codexFailed(process.terminationStatus)
             }
 
-            events.append(CodexHelperEvent(
+            emit(CodexHelperEvent(
                 kind: .finished,
                 taskID: request.taskID,
                 message: "Codex CLI finished successfully.",
                 exitCode: process.terminationStatus
             ))
         } catch {
-            events.append(CodexHelperEvent(
+            emit(CodexHelperEvent(
                 kind: .error,
                 taskID: request.taskID,
                 message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription,
@@ -245,7 +372,7 @@ private final class CodexHelperRunner {
             ))
         }
 
-        return events
+        return events.snapshot()
     }
 
     func cancel(taskID: String) -> Bool {
@@ -343,9 +470,9 @@ private final class CodexHelperRunner {
 }
 
 private final class BackgroundCloudAgent {
-    private static let pollInterval: Duration = .seconds(10)
+    private static let pollInterval: Duration = .seconds(30)
     private static let heartbeatInterval: TimeInterval = 60
-    private static let staleRunningTaskAge: TimeInterval = 15 * 60
+    private static let staleRunningTaskAge = CodexHelperProtocol.staleRunningTaskRecoverySeconds
 
     private let runner: CodexHelperRunner
     private let container = CKContainer(identifier: BackgroundCloudSchema.containerIdentifier)
@@ -410,11 +537,15 @@ private final class BackgroundCloudAgent {
             .sorted { $0.updatedAt < $1.updatedAt }
 
         for task in staleTasks {
-            try await appendEvent(
-                taskID: task.id,
-                kind: "error",
-                message: "Background helper marked this task failed after it was left running for more than 15 minutes."
-            )
+            do {
+                try await appendEvent(
+                    taskID: task.id,
+                    kind: "error",
+                    message: "Background helper marked this task failed after it was left running for more than \(Int(Self.staleRunningTaskAge / 60)) minutes."
+                )
+            } catch {
+                NSLog("CodexMacHelper could not append stale-task event for %@: %@", task.id, error.localizedDescription)
+            }
             _ = try await updateTaskStatus(taskID: task.id, status: "failed", onlyIfCurrent: ["running"])
         }
     }
@@ -430,7 +561,11 @@ private final class BackgroundCloudAgent {
             }
         } catch {
             do {
-                _ = try await appendEvent(taskID: task.id, kind: "error", message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                do {
+                    _ = try await appendEvent(taskID: task.id, kind: "error", message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                } catch {
+                    NSLog("CodexMacHelper could not append error event for %@: %@", task.id, error.localizedDescription)
+                }
                 _ = try await updateTaskStatus(
                     taskID: task.id,
                     status: "failed",
@@ -455,7 +590,7 @@ private final class BackgroundCloudAgent {
         case "approved":
             try await run(task, approval: approval, configuration: configuration)
         case "rejected":
-            try await appendEvent(taskID: task.id, kind: "status", message: "Approval was rejected on the mobile controller.")
+            _ = try? await appendEvent(taskID: task.id, kind: "status", message: "Approval was rejected on the mobile controller.")
             _ = try await updateTaskStatus(taskID: task.id, status: "cancelled", onlyIfCurrent: ["queued", "needsApproval"])
         default:
             break
@@ -483,8 +618,24 @@ private final class BackgroundCloudAgent {
             return
         }
 
-        let request = helperRequest(for: task, approval: approval, configuration: configuration, timeoutSeconds: 600)
+        let request = helperRequest(
+            for: task,
+            approval: approval,
+            configuration: configuration,
+            timeoutSeconds: CodexHelperProtocol.defaultExecutionTimeoutSeconds
+        )
         _ = try request.validatedWorkspacePath()
+
+        try await appendEvent(
+            taskID: task.id,
+            kind: "log",
+            message: "Background helper started Codex CLI in \(request.workspaceRoot) with \(sandboxTitle(request.sandboxMode)) sandbox."
+        )
+        try await appendEvent(
+            taskID: task.id,
+            kind: "log",
+            message: "Waiting for codex exec to finish. This run will time out after \(Int(request.timeoutSeconds / 60)) minutes if the helper does not return."
+        )
 
         let cancellationFlag = CodexTaskCancellationFlag()
         let cancellationWatcher = BackgroundTaskCancellationWatcher(taskID: task.id)
@@ -502,24 +653,72 @@ private final class BackgroundCloudAgent {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        defer { cancellationMonitor.cancel() }
+        defer {
+            cancellationMonitor.cancel()
+        }
 
-        for helperEvent in runner.run(request: request, shouldCancel: { cancellationFlag.isCancelled }) {
-            switch helperEvent.kind {
-            case .started, .output, .finished:
-                try await appendEvent(taskID: task.id, kind: "log", message: helperEvent.message)
-            case .error:
-                if try await liveTaskStatus(taskID: task.id) == "cancelled" {
-                    try await appendEvent(taskID: task.id, kind: "status", message: "Background helper stopped Codex after mobile cancellation.")
-                } else {
-                    try await appendEvent(taskID: task.id, kind: "error", message: helperEvent.message)
-                    _ = try await updateTaskStatus(taskID: task.id, status: "failed", onlyIfCurrent: ["running"])
-                }
-                return
+        let didFinish = try await streamHelperEvents(
+            task: task,
+            request: request,
+            cancellationFlag: cancellationFlag
+        )
+        guard didFinish else { return }
+
+        _ = try await updateTaskStatus(taskID: task.id, status: "done", onlyIfCurrent: ["running"])
+    }
+
+    private func streamHelperEvents(
+        task: BackgroundTask,
+        request: CodexHelperExecutionRequest,
+        cancellationFlag: CodexTaskCancellationFlag
+    ) async throws -> Bool {
+        let runner = runner
+        let stream = AsyncStream<CodexHelperEvent> { continuation in
+            Task.detached {
+                _ = runner.run(
+                    request: request,
+                    shouldCancel: { cancellationFlag.isCancelled },
+                    streamEvent: { helperEvent in
+                        continuation.yield(helperEvent)
+                    }
+                )
+                continuation.finish()
             }
         }
 
-        _ = try await updateTaskStatus(taskID: task.id, status: "done", onlyIfCurrent: ["running"])
+        var didFinish = false
+        for await helperEvent in stream {
+            switch helperEvent.kind {
+            case .started, .output, .finished:
+                try await appendEvent(taskID: task.id, kind: "log", message: helperEvent.message)
+                if helperEvent.kind == .finished {
+                    didFinish = true
+                }
+            case .error:
+                if try await liveTaskStatus(taskID: task.id) == "cancelled" {
+                    _ = try? await appendEvent(taskID: task.id, kind: "status", message: "Background helper stopped Codex after mobile cancellation.")
+                } else {
+                    do {
+                        try await appendEvent(taskID: task.id, kind: "error", message: helperEvent.message)
+                    } catch {
+                        NSLog("CodexMacHelper could not append helper error event for %@: %@", task.id, error.localizedDescription)
+                    }
+                    _ = try await updateTaskStatus(taskID: task.id, status: "failed", onlyIfCurrent: ["running"])
+                }
+                return false
+            }
+        }
+
+        if !didFinish {
+            do {
+                try await appendEvent(taskID: task.id, kind: "error", message: "Background helper stopped before reporting a final Codex result.")
+            } catch {
+                NSLog("CodexMacHelper could not append missing-result event for %@: %@", task.id, error.localizedDescription)
+            }
+            _ = try await updateTaskStatus(taskID: task.id, status: "failed", onlyIfCurrent: ["running"])
+        }
+
+        return didFinish
     }
 
     private func validateConfigurationForApproval(
@@ -680,7 +879,11 @@ private final class BackgroundCloudAgent {
         }
 
         cache(savedRecord)
-        try await appendEvent(taskID: taskID, kind: "status", message: "Status changed to \(statusTitle(status)).")
+        do {
+            try await appendEvent(taskID: taskID, kind: "status", message: "Status changed to \(statusTitle(status)).")
+        } catch {
+            NSLog("CodexMacHelper updated task %@ to %@ but could not append the status event: %@", taskID, status, error.localizedDescription)
+        }
         return true
     }
 

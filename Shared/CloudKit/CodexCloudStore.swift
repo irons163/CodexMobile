@@ -118,7 +118,19 @@ private final class CloudKitTimeoutRace<T: Sendable>: @unchecked Sendable {
         _ error: any Error,
         continuation: CheckedContinuation<T, any Error>
     ) {
-        resumeFailure(message: error.localizedDescription, continuation: continuation)
+        lock.lock()
+        guard !didResume else {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        let operationTask = operationTask
+        let timeoutTask = timeoutTask
+        lock.unlock()
+
+        operationTask?.cancel()
+        timeoutTask?.cancel()
+        continuation.resume(throwing: error)
     }
 
     func resumeFailure(
@@ -214,6 +226,8 @@ final class CodexCloudStore {
     @ObservationIgnored private let database: CKDatabase
     @ObservationIgnored private var syncDisplayTask: Task<Void, Never>?
     @ObservationIgnored private var syncDisplayGeneration = UUID()
+    @ObservationIgnored private var isRefreshInFlight = false
+    @ObservationIgnored private var nextSyncAllowedAt: Date?
     @ObservationIgnored private var decodedTranscriptItemsBySessionID: [CodexHistorySession.ID: [CodexHistoryTranscriptItem]] = [:]
     @ObservationIgnored private var shouldBackfillHistoryIndexAfterFetch = false
 
@@ -265,6 +279,9 @@ final class CodexCloudStore {
             refreshSimulatorDemoDevices()
             return
         }
+        guard !isRefreshInFlight else { return }
+        isRefreshInFlight = true
+        defer { isRefreshInFlight = false }
 
         if includeHistory {
             isHistorySyncing = true
@@ -292,6 +309,7 @@ final class CodexCloudStore {
             }
         }
         lastErrorMessage = nil
+        nextSyncAllowedAt = nil
         statusMessage = nil
         recordSyncSuccess(operation: "Refresh", includeHistory: includeHistory)
     }
@@ -315,11 +333,21 @@ final class CodexCloudStore {
     }
 
     func syncNow(includeHistory: Bool = true) async {
+        if let nextSyncAllowedAt, Date() < nextSyncAllowedAt {
+            statusMessage = "CloudKit is throttling requests. Retrying after \(nextSyncAllowedAt.formatted(date: .omitted, time: .shortened))."
+            return
+        }
+
         do {
             try await refreshAll(includeHistory: includeHistory)
         } catch {
             if activateSimulatorDemoIfNeeded(reason: "CloudKit sync failed in the simulator: \(error.localizedDescription)") {
                 return
+            }
+            if let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) {
+                let retryAt = Date().addingTimeInterval(retryAfterSeconds)
+                nextSyncAllowedAt = retryAt
+                statusMessage = "CloudKit is throttling requests. Retrying after \(retryAt.formatted(date: .omitted, time: .shortened))."
             }
             lastErrorMessage = error.localizedDescription
             recordSyncFailure(operation: "Refresh", includeHistory: includeHistory, error: error)
@@ -331,6 +359,7 @@ final class CodexCloudStore {
         defer { isSyncing = false }
 
         backendMode = .cloudKit
+        nextSyncAllowedAt = nil
         lastErrorMessage = nil
         statusMessage = "Retrying CloudKit..."
         devices = []
@@ -342,6 +371,18 @@ final class CodexCloudStore {
         lastSyncReport = nil
 
         await bootstrap()
+    }
+
+    private func cloudKitRetryAfterSeconds(for error: any Error) -> TimeInterval? {
+        guard let cloudError = error as? CKError else { return nil }
+
+        switch cloudError.code {
+        case .requestRateLimited, .serviceUnavailable, .zoneBusy:
+            let retryAfter = (cloudError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
+            return max(5, retryAfter ?? 15)
+        default:
+            return nil
+        }
     }
 
     func heartbeat() async {
@@ -620,7 +661,11 @@ final class CodexCloudStore {
             upsertLocalTask(updatedTask)
         }
         try await updateRelayIndex(taskIDs: [taskID])
-        try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+        do {
+            try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+        } catch {
+            lastErrorMessage = "Task status changed to \(status.title), but the status event could not be synced: \(error.localizedDescription)"
+        }
         try await refreshAll(includeHistory: false)
         return true
     }
@@ -671,6 +716,22 @@ final class CodexCloudStore {
         tasks
             .filter { task in
                 task.targetDeviceID == currentDeviceID && task.status == .running && task.updatedAt < cutoff
+            }
+            .sorted { $0.updatedAt < $1.updatedAt }
+    }
+
+    func recoverableStaleRunningTasks(olderThan cutoff: Date) -> [CodexTask] {
+        let devicesByID = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+        return tasks
+            .filter { task in
+                guard task.status == .running && task.updatedAt < cutoff else { return false }
+                if task.targetDeviceID == currentDeviceID { return true }
+
+                guard let targetDevice = devicesByID[task.targetDeviceID] else {
+                    return true
+                }
+
+                return targetDevice.role == .macCompanion && targetDevice.lastSeenAt < cutoff
             }
             .sorted { $0.updatedAt < $1.updatedAt }
     }
@@ -1237,7 +1298,11 @@ final class CodexCloudStore {
         }
 
         try await updateRelayIndex(taskIDs: [taskID])
-        try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+        do {
+            try await appendEvent(taskID: taskID, kind: .status, message: "Status changed to \(status.title).")
+        } catch {
+            lastErrorMessage = "Task status changed to \(status.title), but the status event could not be synced: \(error.localizedDescription)"
+        }
         try await refreshAll(includeHistory: false)
     }
 

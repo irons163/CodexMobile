@@ -2,6 +2,8 @@ import Foundation
 
 enum CodexHelperProtocol {
     static let schemaVersion = 1
+    static let defaultExecutionTimeoutSeconds: TimeInterval = 30 * 60
+    static let staleRunningTaskRecoverySeconds: TimeInterval = 45 * 60
     static let allowedCodexPaths = [
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex"
@@ -53,7 +55,7 @@ struct CodexBackgroundAgentConfiguration: Codable, Hashable {
     }
 }
 
-struct CodexHelperExecutionRequest: Codable, Hashable {
+struct CodexHelperExecutionRequest: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var taskID: String
     var prompt: String
@@ -149,14 +151,14 @@ extension CodexHelperExecutionRequest {
     }
 }
 
-enum CodexHelperEventKind: String, Codable {
+enum CodexHelperEventKind: String, Codable, Sendable {
     case started
     case output
     case error
     case finished
 }
 
-struct CodexHelperEvent: Codable, Hashable {
+struct CodexHelperEvent: Codable, Hashable, Sendable {
     var kind: CodexHelperEventKind
     var taskID: String
     var message: String

@@ -114,83 +114,126 @@ final class CodexHelperServiceController {
     }
 }
 
+private final class XPCReplyBox<Response: Sendable>: @unchecked Sendable {
+    private let continuation: CheckedContinuation<Response, any Error>
+    private let connection: NSXPCConnection
+    private let lock = NSLock()
+    private var didResume = false
+
+    init(continuation: CheckedContinuation<Response, any Error>, connection: NSXPCConnection) {
+        self.continuation = continuation
+        self.connection = connection
+    }
+
+    func resume(_ result: Result<Response, any Error>) {
+        lock.lock()
+        if didResume {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        lock.unlock()
+
+        connection.invalidate()
+        switch result {
+        case .success(let response):
+            continuation.resume(returning: response)
+        case .failure(let error):
+            continuation.resume(throwing: error)
+        }
+    }
+}
+
 struct CodexHelperClient {
+    private static let cancellationTimeoutSeconds: TimeInterval = 10
+    private static let helperReplyGraceSeconds: TimeInterval = 10
+
     var machServiceName = CodexHelperServiceDefinition.machServiceName
 
     func execute(_ request: CodexHelperExecutionRequest) async throws -> [CodexHelperEvent] {
         let requestData = try JSONEncoder().encode(request)
-        let responseData = try await send(requestData)
+        let responseData = try await send(
+            requestData,
+            timeoutSeconds: request.timeoutSeconds + Self.helperReplyGraceSeconds
+        )
         return try decodeEvents(from: responseData)
     }
 
     func cancelTask(_ taskID: String) async throws -> Bool {
+        try await sendCancellation(taskID, timeoutSeconds: Self.cancellationTimeoutSeconds)
+    }
+
+    private func sendCancellation(_ taskID: String, timeoutSeconds: TimeInterval) async throws -> Bool {
         try await withCheckedThrowingContinuation { continuation in
             let connection = NSXPCConnection(machServiceName: machServiceName, options: [])
             connection.remoteObjectInterface = NSXPCInterface(with: CodexMacHelperXPCProtocol.self)
+            let replyBox = XPCReplyBox(continuation: continuation, connection: connection)
 
-            var didResume = false
-            func resumeOnce(_ result: Result<Bool, Error>) {
-                guard !didResume else { return }
-                didResume = true
-                connection.invalidate()
-                continuation.resume(with: result)
+            Task {
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds(timeoutSeconds))
+                guard !Task.isCancelled else { return }
+                replyBox.resume(.failure(CodexHelperClientError.timedOut(timeoutSeconds)))
             }
 
             connection.invalidationHandler = {
-                resumeOnce(.failure(CodexHelperClientError.connectionInvalidated))
+                replyBox.resume(.failure(CodexHelperClientError.connectionInvalidated))
             }
             connection.interruptionHandler = {
-                resumeOnce(.failure(CodexHelperClientError.connectionInterrupted))
+                replyBox.resume(.failure(CodexHelperClientError.connectionInterrupted))
             }
 
             connection.resume()
 
             guard let proxy = connection.remoteObjectProxyWithErrorHandler({ error in
-                resumeOnce(.failure(error))
+                replyBox.resume(.failure(error))
             }) as? CodexMacHelperXPCProtocol else {
-                resumeOnce(.failure(CodexHelperClientError.proxyUnavailable))
+                replyBox.resume(.failure(CodexHelperClientError.proxyUnavailable))
                 return
             }
 
             proxy.cancelTask(taskID) { didCancel in
-                resumeOnce(.success(didCancel))
+                replyBox.resume(.success(didCancel))
             }
         }
     }
 
-    private func send(_ requestData: Data) async throws -> Data {
+    private func send(_ requestData: Data, timeoutSeconds: TimeInterval) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let connection = NSXPCConnection(machServiceName: machServiceName, options: [])
             connection.remoteObjectInterface = NSXPCInterface(with: CodexMacHelperXPCProtocol.self)
+            let replyBox = XPCReplyBox(continuation: continuation, connection: connection)
 
-            var didResume = false
-            func resumeOnce(_ result: Result<Data, Error>) {
-                guard !didResume else { return }
-                didResume = true
-                connection.invalidate()
-                continuation.resume(with: result)
+            Task {
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds(timeoutSeconds))
+                guard !Task.isCancelled else { return }
+                replyBox.resume(.failure(CodexHelperClientError.timedOut(timeoutSeconds)))
             }
 
             connection.invalidationHandler = {
-                resumeOnce(.failure(CodexHelperClientError.connectionInvalidated))
+                replyBox.resume(.failure(CodexHelperClientError.connectionInvalidated))
             }
             connection.interruptionHandler = {
-                resumeOnce(.failure(CodexHelperClientError.connectionInterrupted))
+                replyBox.resume(.failure(CodexHelperClientError.connectionInterrupted))
             }
 
             connection.resume()
 
             guard let proxy = connection.remoteObjectProxyWithErrorHandler({ error in
-                resumeOnce(.failure(error))
+                replyBox.resume(.failure(error))
             }) as? CodexMacHelperXPCProtocol else {
-                resumeOnce(.failure(CodexHelperClientError.proxyUnavailable))
+                replyBox.resume(.failure(CodexHelperClientError.proxyUnavailable))
                 return
             }
 
             proxy.execute(requestData) { responseData in
-                resumeOnce(.success(responseData))
+                replyBox.resume(.success(responseData))
             }
         }
+    }
+
+    private func timeoutNanoseconds(_ seconds: TimeInterval) -> UInt64 {
+        let timeoutSeconds = max(1, seconds)
+        return UInt64(timeoutSeconds * 1_000_000_000)
     }
 
     private func decodeEvents(from data: Data) throws -> [CodexHelperEvent] {
@@ -211,6 +254,7 @@ enum CodexHelperClientError: Error, LocalizedError {
     case connectionInterrupted
     case proxyUnavailable
     case invalidResponse
+    case timedOut(TimeInterval)
 
     var errorDescription: String? {
         switch self {
@@ -222,6 +266,8 @@ enum CodexHelperClientError: Error, LocalizedError {
             "Codex helper XPC proxy is unavailable."
         case .invalidResponse:
             "Codex helper returned an invalid response."
+        case .timedOut(let seconds):
+            "Timed out waiting for Codex helper after \(Int(seconds)) seconds."
         }
     }
 }

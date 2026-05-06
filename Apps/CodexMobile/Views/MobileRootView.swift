@@ -235,7 +235,7 @@ struct MobileRootView: View {
                     .listCardRow()
                 } else {
                     ForEach(store.tasks) { task in
-                        TaskRow(task: task)
+                        TaskRow(task: task, latestEvent: store.events(for: task.id).last)
                             .tag(SidebarItem.task(task.id))
                             .listCardRow()
                     }
@@ -335,9 +335,9 @@ struct MobileRootView: View {
 
         var tick = 0
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(10))
             tick += 1
-            await store.syncNow(includeHistory: tick % 10 == 0)
+            await store.syncNow(includeHistory: tick % 12 == 0)
         }
     }
 
@@ -1931,6 +1931,11 @@ private struct EmptyDetailView: View {
 
 private struct TaskRow: View {
     let task: CodexTask
+    let latestEvent: CodexTaskEvent?
+
+    private var latestActivity: TaskRowActivity? {
+        TaskRowActivity.latest(task: task, latestEvent: latestEvent)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1947,11 +1952,101 @@ private struct TaskRow: View {
                 .font(.headline.weight(.semibold))
                 .lineLimit(2)
 
-            Text(task.updatedAt, style: .relative)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+            if let latestActivity {
+                HStack(alignment: .top, spacing: 6) {
+                    if task.status == .running {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: latestActivity.kind.rowIcon)
+                            .foregroundStyle(latestActivity.kind.rowTint)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(latestActivity.message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Text(latestActivity.createdAt, style: .relative)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            } else {
+                Text(task.updatedAt, style: .relative)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
         .dashboardCard()
+    }
+}
+
+private struct TaskRowActivity {
+    let kind: TaskEventKind
+    let message: String
+    let createdAt: Date
+
+    static func latest(task: CodexTask, latestEvent: CodexTaskEvent?) -> TaskRowActivity? {
+        if shouldShowStatusFallback(for: task, latestEvent: latestEvent) {
+            return TaskRowActivity(
+                kind: task.status == .failed ? .error : .status,
+                message: fallbackMessage(for: task.status),
+                createdAt: task.updatedAt
+            )
+        }
+        guard let latestEvent else { return nil }
+        return TaskRowActivity(
+            kind: latestEvent.kind,
+            message: latestEvent.message,
+            createdAt: latestEvent.createdAt
+        )
+    }
+
+    private static func shouldShowStatusFallback(for task: CodexTask, latestEvent: CodexTaskEvent?) -> Bool {
+        switch task.status {
+        case .queued:
+            return latestEvent == nil
+        case .running, .needsApproval, .done, .failed, .cancelled:
+            guard let latestEvent else { return true }
+            return task.updatedAt.timeIntervalSince(latestEvent.createdAt) > 2
+        }
+    }
+
+    private static func fallbackMessage(for status: CodexTaskStatus) -> String {
+        switch status {
+        case .queued:
+            "Task queued for Mac companion."
+        case .running:
+            "Running. Waiting for helper activity."
+        case .needsApproval:
+            "Waiting for approval."
+        case .done:
+            "Status changed to Done."
+        case .failed:
+            "Task failed, but the final error event was not synced."
+        case .cancelled:
+            "Status changed to Cancelled."
+        }
+    }
+}
+
+private extension TaskEventKind {
+    var rowIcon: String {
+        switch self {
+        case .status: "arrow.triangle.2.circlepath"
+        case .log: "terminal"
+        case .error: "exclamationmark.triangle"
+        case .approvalRequest: "hand.raised"
+        }
+    }
+
+    var rowTint: Color {
+        switch self {
+        case .status: .blue
+        case .log: .secondary
+        case .error: .red
+        case .approvalRequest: .orange
+        }
     }
 }
 

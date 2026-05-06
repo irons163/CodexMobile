@@ -11,6 +11,7 @@ struct CompanionRootView: View {
     @State private var transcriptImportTask: Task<Void, Never>?
     @State private var failedTranscriptImports: [TranscriptImportFailure] = []
     @State private var selectedTranscriptSessionID: CodexHistorySession.ID?
+    @State private var selectedTaskID: CodexTask.ID?
     @State private var backgroundAgentConfigMessage: String?
     @AppStorage("Companion.transcriptImportScope") private var transcriptImportScopeRaw = TranscriptImportScope.recent7Days.rawValue
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
@@ -48,6 +49,19 @@ struct CompanionRootView: View {
 
     private var isHistoryImportDisabled: Bool {
         historyImportState.isImporting || transcriptImportState.isImporting
+    }
+
+    private var runningTasks: [CodexTask] {
+        store.tasks.filter { $0.status == .running }
+    }
+
+    private var focusedTask: CodexTask? {
+        if let selectedTaskID,
+           let task = store.tasks.first(where: { $0.id == selectedTaskID }) {
+            return task
+        }
+
+        return runningTasks.first ?? store.tasks.first
     }
 
     private var preflightChecks: [CompanionPreflightCheck] {
@@ -108,9 +122,7 @@ struct CompanionRootView: View {
                     executorConfiguration
                 }
                 agent = createdAgent
-                if helperService.state != .enabled {
-                    createdAgent.start()
-                }
+                createdAgent.start()
             }
         }
         .onChange(of: executionModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
@@ -951,23 +963,302 @@ struct CompanionRootView: View {
 
     private var taskTable: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Recent Tasks")
-                .font(.headline)
+            HStack {
+                Text("Recent Tasks")
+                    .font(.headline)
+                Spacer()
+                if !runningTasks.isEmpty {
+                    Label("\(runningTasks.count) running", systemImage: "timer")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.blue)
+                }
+            }
 
-            Table(store.tasks) {
+            if !runningTasks.isEmpty {
+                CompanionRunningTasksView(tasks: runningTasks) { task in
+                    latestActivity(for: task)?.message
+                }
+            }
+
+            Table(store.tasks, selection: $selectedTaskID) {
                 TableColumn("Workspace") { task in
                     Text(task.workspaceAlias)
                 }
                 TableColumn("Status") { task in
-                    Text(task.status.title)
+                    HStack(spacing: 6) {
+                        if task.status == .running {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(task.status.title)
+                    }
+                }
+                TableColumn("Activity") { task in
+                    if let activity = latestActivity(for: task) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(activity.message)
+                                .lineLimit(1)
+                            Text(activity.createdAt, style: .relative)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("No activity yet")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 TableColumn("Prompt") { task in
                     Text(task.prompt).lineLimit(1)
                 }
             }
             .frame(minHeight: 160)
+
+            if let focusedTask {
+                CompanionTaskActivityView(
+                    task: focusedTask,
+                    events: store.events(for: focusedTask.id)
+                )
+            }
         }
         .companionPanel()
+    }
+
+    private func latestActivity(for task: CodexTask) -> TaskActivityDisplay? {
+        TaskActivityDisplay.latest(task: task, events: store.events(for: task.id))
+    }
+}
+
+private struct TaskActivityDisplay: Identifiable {
+    let id: String
+    let kind: TaskEventKind
+    let message: String
+    let createdAt: Date
+    let isSynthetic: Bool
+
+    init(event: CodexTaskEvent) {
+        id = event.id
+        kind = event.kind
+        message = event.message
+        createdAt = event.createdAt
+        isSynthetic = false
+    }
+
+    static func latest(task: CodexTask, events: [CodexTaskEvent]) -> TaskActivityDisplay? {
+        let latestEvent = events.last
+        if let fallback = statusFallback(for: task, latestEvent: latestEvent) {
+            return fallback
+        }
+        return latestEvent.map(TaskActivityDisplay.init)
+    }
+
+    static func recent(task: CodexTask, events: [CodexTaskEvent]) -> [TaskActivityDisplay] {
+        let recentEvents = Array(events.suffix(8).reversed()).map(TaskActivityDisplay.init)
+        guard let fallback = statusFallback(for: task, latestEvent: events.last) else {
+            return recentEvents
+        }
+        return [fallback] + recentEvents
+    }
+
+    private static func statusFallback(for task: CodexTask, latestEvent: CodexTaskEvent?) -> TaskActivityDisplay? {
+        guard shouldShowStatusFallback(for: task, latestEvent: latestEvent) else { return nil }
+        let kind: TaskEventKind = task.status == .failed ? .error : .status
+        return TaskActivityDisplay(
+            id: "status-\(task.id)-\(task.status.rawValue)-\(Int(task.updatedAt.timeIntervalSince1970))",
+            kind: kind,
+            message: fallbackMessage(for: task.status),
+            createdAt: task.updatedAt,
+            isSynthetic: true
+        )
+    }
+
+    private init(
+        id: String,
+        kind: TaskEventKind,
+        message: String,
+        createdAt: Date,
+        isSynthetic: Bool
+    ) {
+        self.id = id
+        self.kind = kind
+        self.message = message
+        self.createdAt = createdAt
+        self.isSynthetic = isSynthetic
+    }
+
+    private static func shouldShowStatusFallback(for task: CodexTask, latestEvent: CodexTaskEvent?) -> Bool {
+        switch task.status {
+        case .queued:
+            return latestEvent == nil
+        case .running, .needsApproval, .done, .failed, .cancelled:
+            guard let latestEvent else { return true }
+            return task.updatedAt.timeIntervalSince(latestEvent.createdAt) > 2
+        }
+    }
+
+    private static func fallbackMessage(for status: CodexTaskStatus) -> String {
+        switch status {
+        case .queued:
+            "Task queued for Mac companion."
+        case .running:
+            "Status changed to Running. Waiting for helper activity."
+        case .needsApproval:
+            "Status changed to Needs Approval."
+        case .done:
+            "Status changed to Done."
+        case .failed:
+            "Task failed, but the final error event was not synced."
+        case .cancelled:
+            "Status changed to Cancelled."
+        }
+    }
+}
+
+private struct CompanionRunningTasksView: View {
+    let tasks: [CodexTask]
+    let latestActivityMessage: (CodexTask) -> String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(tasks) { task in
+                HStack(alignment: .top, spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.prompt)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(latestActivityMessage(task) ?? "Waiting for the Mac companion to write the first activity event.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Text(task.updatedAt, style: .relative)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+}
+
+private struct CompanionTaskActivityView: View {
+    let task: CodexTask
+    let events: [CodexTaskEvent]
+
+    private var latestActivity: TaskActivityDisplay? {
+        TaskActivityDisplay.latest(task: task, events: events)
+    }
+
+    private var hasStaleRunningActivity: Bool {
+        guard task.status == .running,
+              let latestActivity else {
+            return task.status == .running
+        }
+        return Date().timeIntervalSince(latestActivity.createdAt) > 60
+    }
+
+    private var recentActivity: [TaskActivityDisplay] {
+        TaskActivityDisplay.recent(task: task, events: events)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Task Activity", systemImage: "waveform.path.ecg")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(task.id)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                CompanionPill(icon: "folder", text: task.workspaceAlias)
+                CompanionPill(icon: task.status.activityIcon, text: task.status.title)
+                CompanionPill(icon: "clock", text: "Updated \(task.updatedAt.formatted(date: .omitted, time: .shortened))")
+            }
+
+            if hasStaleRunningActivity {
+                Label("Running with no new activity since the last event. Codex may still be executing without streaming output, or the helper may be waiting for codex exec to return.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if recentActivity.isEmpty {
+                Text("No activity has been written for this task yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(recentActivity) { activity in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: activity.kind.activityIcon)
+                                .foregroundStyle(activity.kind.activityTint)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(activity.message)
+                                    .font(.caption)
+                                    .textSelection(.enabled)
+                                HStack(spacing: 6) {
+                                    Text(activity.createdAt, style: .relative)
+                                    if activity.isSynthetic {
+                                        Text("from task status")
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+}
+
+private extension CodexTaskStatus {
+    var activityIcon: String {
+        switch self {
+        case .queued: "clock"
+        case .needsApproval: "hand.raised"
+        case .running: "timer"
+        case .done: "checkmark.circle"
+        case .failed: "xmark.octagon"
+        case .cancelled: "slash.circle"
+        }
+    }
+}
+
+private extension TaskEventKind {
+    var activityIcon: String {
+        switch self {
+        case .status: "arrow.triangle.2.circlepath"
+        case .log: "terminal"
+        case .error: "exclamationmark.triangle"
+        case .approvalRequest: "hand.raised"
+        }
+    }
+
+    var activityTint: Color {
+        switch self {
+        case .status: .blue
+        case .log: .secondary
+        case .error: .red
+        case .approvalRequest: .orange
+        }
     }
 }
 
