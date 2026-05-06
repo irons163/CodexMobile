@@ -305,8 +305,14 @@ struct MobileRootView: View {
                 showComposer(workspaceAlias: session.workspaceDisplayName)
             }
         } else if let selectedHistoryProject {
-            HistoryProjectDetailView(project: selectedHistoryProject) { session in
+            HistoryProjectDetailView(
+                project: selectedHistoryProject,
+                tasks: tasks(for: selectedHistoryProject),
+                latestEvent: { task in store.events(for: task.id).last }
+            ) { session in
                 selectedSidebarItem = .history(session.id)
+            } selectTask: { task in
+                selectedSidebarItem = .task(task.id)
             } newTask: { project in
                 showComposer(workspaceAlias: project.displayName)
             }
@@ -361,6 +367,17 @@ struct MobileRootView: View {
         composerPrompt = prompt
         isShowingComposer = true
     }
+
+    private func tasks(for project: CodexHistoryProject) -> [CodexTask] {
+        store.tasks
+            .filter { project.contains(task: $0) }
+            .sorted { first, second in
+                if first.updatedAt == second.updatedAt {
+                    return first.createdAt > second.createdAt
+                }
+                return first.updatedAt > second.updatedAt
+            }
+    }
 }
 
 private enum SidebarItem: Hashable {
@@ -389,6 +406,24 @@ private struct CodexHistoryProject: Identifiable, Hashable {
         return "\(models.count) models"
     }
 
+    func contains(task: CodexTask) -> Bool {
+        let taskWorkspace = Self.normalizedWorkspaceToken(task.workspaceAlias)
+        guard !taskWorkspace.isEmpty else { return false }
+        return workspaceMatchTokens.contains(taskWorkspace)
+    }
+
+    private var workspaceMatchTokens: Set<String> {
+        var tokens = Set<String>()
+        tokens.insert(Self.normalizedWorkspaceToken(displayName))
+        tokens.insert(Self.normalizedWorkspaceToken(workspaceRoot))
+
+        let rootName = URL(fileURLWithPath: workspaceRoot).lastPathComponent
+        tokens.insert(Self.normalizedWorkspaceToken(rootName))
+
+        tokens.remove("")
+        return tokens
+    }
+
     static func group(_ sessions: [CodexHistorySession]) -> [CodexHistoryProject] {
         let grouped = Dictionary(grouping: sessions) { session in
             session.workspaceRoot.isEmpty ? "unknown-workspace" : session.workspaceRoot
@@ -410,6 +445,12 @@ private struct CodexHistoryProject: Identifiable, Hashable {
             }
             return first.latestUpdatedAt > second.latestUpdatedAt
         }
+    }
+
+    private static func normalizedWorkspaceToken(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
     }
 }
 
@@ -1068,7 +1109,10 @@ private struct HistorySessionRow: View {
 
 private struct HistoryProjectDetailView: View {
     let project: CodexHistoryProject
+    let tasks: [CodexTask]
+    let latestEvent: (CodexTask) -> CodexTaskEvent?
     let selectSession: (CodexHistorySession) -> Void
+    let selectTask: (CodexTask) -> Void
     let newTask: (CodexHistoryProject) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
@@ -1082,6 +1126,9 @@ private struct HistoryProjectDetailView: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 header
                 summaryCard
+                if !tasks.isEmpty {
+                    projectTasks
+                }
                 sessionsList
             }
             .padding(.horizontal, 18)
@@ -1186,6 +1233,26 @@ private struct HistoryProjectDetailView: View {
                         selectSession(session)
                     } label: {
                         HistorySessionRow(session: session)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var projectTasks: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(copy.text(.tasks), systemImage: "checklist")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(.blue)
+
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(tasks) { task in
+                    Button {
+                        selectTask(task)
+                    } label: {
+                        TaskRow(task: task, latestEvent: latestEvent(task))
                     }
                     .buttonStyle(.plain)
                 }
