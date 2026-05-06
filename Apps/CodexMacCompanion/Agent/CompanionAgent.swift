@@ -11,16 +11,19 @@ final class CompanionAgent {
 
     @ObservationIgnored private let store: CodexCloudStore
     @ObservationIgnored private let configurationProvider: @MainActor () -> CompanionExecutorConfiguration
+    @ObservationIgnored private let shouldDeferCodexCLIExecution: @MainActor () -> Bool
     @ObservationIgnored private var loopTask: Task<Void, Never>?
     @ObservationIgnored private let dryRunExecutor = DryRunCodexExecutor()
     @ObservationIgnored private let cliExecutor = CodexCLIExecutor()
 
     init(
         store: CodexCloudStore,
-        configurationProvider: @escaping @MainActor () -> CompanionExecutorConfiguration = { CompanionExecutorConfiguration() }
+        configurationProvider: @escaping @MainActor () -> CompanionExecutorConfiguration = { CompanionExecutorConfiguration() },
+        shouldDeferCodexCLIExecution: @escaping @MainActor () -> Bool = { false }
     ) {
         self.store = store
         self.configurationProvider = configurationProvider
+        self.shouldDeferCodexCLIExecution = shouldDeferCodexCLIExecution
     }
 
     func start() {
@@ -87,6 +90,9 @@ final class CompanionAgent {
             }
             return
         case .approved:
+            if approval.executionMode == .codexCLI && shouldDeferCodexCLIExecution() {
+                return
+            }
             await run(task, approval: approval)
         case .rejected:
             await cancel(task)

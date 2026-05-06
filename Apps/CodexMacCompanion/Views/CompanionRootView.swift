@@ -120,6 +120,8 @@ struct CompanionRootView: View {
             if agent == nil {
                 let createdAgent = CompanionAgent(store: store) {
                     executorConfiguration
+                } shouldDeferCodexCLIExecution: {
+                    helperService.state == .enabled
                 }
                 agent = createdAgent
                 createdAgent.start()

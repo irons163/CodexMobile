@@ -26,6 +26,7 @@ private enum BackgroundCloudSchema {
         static let task = "Task"
         static let taskEvent = "TaskEvent"
         static let approval = "Approval"
+        static let deviceIndex = "DeviceIndex"
     }
 
     enum Field {
@@ -49,6 +50,14 @@ private enum BackgroundCloudSchema {
         static let codexPath = "codexPath"
         static let workspaceRoot = "workspaceRoot"
         static let sandboxMode = "sandboxMode"
+        static let deviceIDs = "deviceIDs"
+        static let taskIDs = "taskIDs"
+        static let eventIDs = "eventIDs"
+        static let approvalIDs = "approvalIDs"
+    }
+
+    enum RecordName {
+        static let deviceIndex = "device-index"
     }
 }
 
@@ -479,6 +488,7 @@ private final class BackgroundCloudAgent {
     private lazy var database = container.privateCloudDatabase
     private var isHandlingTaskIDs: Set<String> = []
     private var didPrepareCloudKit = false
+    private var didBackfillRelayIndex = false
     private var lastHeartbeatAt: Date?
     private var cachedRecordsByType: [String: [CKRecord.ID: CKRecord]] = [:]
     private var zoneChangeToken: CKServerChangeToken?
@@ -507,6 +517,7 @@ private final class BackgroundCloudAgent {
                 .filter { task in
                     task.targetDeviceID == configuration.deviceID
                 }
+            try await backfillRelayIndexFromCacheIfNeeded()
 
             try await recoverStaleRunningTasks(fetchedTasks)
 
@@ -817,6 +828,11 @@ private final class BackgroundCloudAgent {
         record[BackgroundCloudSchema.Field.lastSeenAt] = Date() as CKRecordValue
         record[BackgroundCloudSchema.Field.capabilities] = ["task.poll.background", "task.execute.dry-run", "task.execute.codex-cli", "event.write"] as CKRecordValue
         cache(try await database.save(record))
+        do {
+            try await updateRelayIndex(deviceIDs: [configuration.deviceID])
+        } catch {
+            NSLog("CodexMacHelper could not index device %@: %@", configuration.deviceID, error.localizedDescription)
+        }
     }
 
     private func createApprovalRequest(
@@ -841,6 +857,11 @@ private final class BackgroundCloudAgent {
             record[BackgroundCloudSchema.Field.createdAt] = now as CKRecordValue
             record[BackgroundCloudSchema.Field.updatedAt] = now as CKRecordValue
             cache(try await database.save(record))
+            do {
+                try await updateRelayIndex(approvalIDs: [approvalID])
+            } catch {
+                NSLog("CodexMacHelper could not index approval %@: %@", approvalID, error.localizedDescription)
+            }
             try await appendEvent(
                 taskID: task.id,
                 kind: "approvalRequest",
@@ -879,6 +900,11 @@ private final class BackgroundCloudAgent {
         }
 
         cache(savedRecord)
+        do {
+            try await updateRelayIndex(taskIDs: [taskID])
+        } catch {
+            NSLog("CodexMacHelper could not index task %@: %@", taskID, error.localizedDescription)
+        }
         do {
             try await appendEvent(taskID: taskID, kind: "status", message: "Status changed to \(statusTitle(status)).")
         } catch {
@@ -932,6 +958,87 @@ private final class BackgroundCloudAgent {
         return true
     }
 
+    private func updateRelayIndex(
+        deviceIDs newDeviceIDs: [String] = [],
+        taskIDs newTaskIDs: [String] = [],
+        eventIDs newEventIDs: [String] = [],
+        approvalIDs newApprovalIDs: [String] = []
+    ) async throws {
+        guard !newDeviceIDs.isEmpty || !newTaskIDs.isEmpty || !newEventIDs.isEmpty || !newApprovalIDs.isEmpty else {
+            return
+        }
+
+        let recordID = CKRecord.ID(
+            recordName: BackgroundCloudSchema.RecordName.deviceIndex,
+            zoneID: BackgroundCloudSchema.zoneID
+        )
+        let record = try await existingRecord(
+            recordID: recordID,
+            recordType: BackgroundCloudSchema.RecordType.deviceIndex
+        )
+        let applyIndex: (CKRecord) -> Void = { record in
+            if !newDeviceIDs.isEmpty {
+                let existingIDs = record[BackgroundCloudSchema.Field.deviceIDs] as? [String] ?? []
+                record[BackgroundCloudSchema.Field.deviceIDs] = Self.appendingUniqueIDs(newDeviceIDs, to: existingIDs) as CKRecordValue
+            }
+            if !newTaskIDs.isEmpty {
+                let existingIDs = record[BackgroundCloudSchema.Field.taskIDs] as? [String] ?? []
+                record[BackgroundCloudSchema.Field.taskIDs] = Self.appendingUniqueIDs(newTaskIDs, to: existingIDs) as CKRecordValue
+            }
+            if !newEventIDs.isEmpty {
+                let existingIDs = record[BackgroundCloudSchema.Field.eventIDs] as? [String] ?? []
+                record[BackgroundCloudSchema.Field.eventIDs] = Self.appendingUniqueIDs(newEventIDs, to: existingIDs) as CKRecordValue
+            }
+            if !newApprovalIDs.isEmpty {
+                let existingIDs = record[BackgroundCloudSchema.Field.approvalIDs] as? [String] ?? []
+                record[BackgroundCloudSchema.Field.approvalIDs] = Self.appendingUniqueIDs(newApprovalIDs, to: existingIDs) as CKRecordValue
+            }
+            record[BackgroundCloudSchema.Field.updatedAt] = Date() as CKRecordValue
+        }
+        applyIndex(record)
+        cache(try await saveRecordHandlingServerChange(record, applying: applyIndex))
+    }
+
+    private func saveRecordHandlingServerChange(
+        _ record: CKRecord,
+        applying apply: (CKRecord) -> Void
+    ) async throws -> CKRecord {
+        do {
+            return try await database.save(record)
+        } catch {
+            guard let cloudError = error as? CKError,
+                  cloudError.code == .serverRecordChanged,
+                  let serverRecord = cloudError.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord else {
+                throw error
+            }
+            apply(serverRecord)
+            return try await database.save(serverRecord)
+        }
+    }
+
+    private static func appendingUniqueIDs(_ newIDs: [String], to existingIDs: [String]) -> [String] {
+        var mergedIDs: [String] = []
+        var seenIDs = Set<String>()
+
+        for id in existingIDs + newIDs where seenIDs.insert(id).inserted {
+            mergedIDs.append(id)
+        }
+
+        return mergedIDs
+    }
+
+    private func backfillRelayIndexFromCacheIfNeeded() async throws {
+        guard !didBackfillRelayIndex else { return }
+        didBackfillRelayIndex = true
+
+        try await updateRelayIndex(
+            deviceIDs: cachedRecordNames(for: BackgroundCloudSchema.RecordType.device),
+            taskIDs: cachedRecordNames(for: BackgroundCloudSchema.RecordType.task),
+            eventIDs: cachedRecordNames(for: BackgroundCloudSchema.RecordType.taskEvent),
+            approvalIDs: cachedRecordNames(for: BackgroundCloudSchema.RecordType.approval)
+        )
+    }
+
     @discardableResult
     private func appendEvent(taskID: String, kind: String, message: String) async throws -> CKRecord {
         let events = try await fetchEvents()
@@ -949,6 +1056,11 @@ private final class BackgroundCloudAgent {
         record[BackgroundCloudSchema.Field.createdAt] = Date() as CKRecordValue
         let savedRecord = try await database.save(record)
         cache(savedRecord)
+        do {
+            try await updateRelayIndex(eventIDs: [savedRecord.recordID.recordName])
+        } catch {
+            NSLog("CodexMacHelper could not index event %@: %@", savedRecord.recordID.recordName, error.localizedDescription)
+        }
         return savedRecord
     }
 
@@ -1042,6 +1154,11 @@ private final class BackgroundCloudAgent {
 
     private func cache(_ record: CKRecord) {
         cachedRecordsByType[record.recordType, default: [:]][record.recordID] = record
+    }
+
+    private func cachedRecordNames(for recordType: String) -> [String] {
+        guard let records = cachedRecordsByType[recordType] else { return [] }
+        return records.keys.map(\.recordName)
     }
 
     private func existingRecord(recordID: CKRecord.ID, recordType: String) async throws -> CKRecord {
