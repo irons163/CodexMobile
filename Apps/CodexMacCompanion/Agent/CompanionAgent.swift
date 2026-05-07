@@ -32,7 +32,7 @@ final class CompanionAgent {
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(30))
             }
         }
     }

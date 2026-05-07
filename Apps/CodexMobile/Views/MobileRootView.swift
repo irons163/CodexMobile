@@ -346,9 +346,9 @@ struct MobileRootView: View {
 
         var tick = 0
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(30))
             tick += 1
-            await store.syncNow(includeHistory: tick % 12 == 0)
+            await store.syncNow(includeHistory: tick % 10 == 0)
         }
     }
 
