@@ -116,15 +116,13 @@ struct CompanionRootView: View {
             .background(CompanionTheme.screenBackground(colorScheme))
         }
         .task {
+            helperService.refresh()
             writeBackgroundAgentConfiguration()
-            if agent == nil {
-                let createdAgent = CompanionAgent(store: store) {
-                    executorConfiguration
-                } shouldDeferCodexCLIExecution: {
-                    helperService.state == .enabled
-                }
-                agent = createdAgent
-                createdAgent.start()
+            let currentAgent = ensureAgent()
+            if helperService.state == .enabled {
+                currentAgent.stop()
+            } else {
+                currentAgent.start()
             }
         }
         .onChange(of: executionModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
@@ -166,7 +164,7 @@ struct CompanionRootView: View {
 
                 HStack(spacing: 8) {
                     CompanionPill(icon: "icloud", text: "Private CloudKit")
-                    CompanionPill(icon: agent?.isRunning == true ? "antenna.radiowaves.left.and.right" : "pause.circle", text: agent?.isRunning == true ? "Polling" : "Foreground idle")
+                    CompanionPill(icon: pollingPillIcon, text: pollingPillText)
                     CompanionPill(icon: "wrench.and.screwdriver", text: "Helper: \(helperService.statusText)")
                 }
             }
@@ -224,7 +222,7 @@ struct CompanionRootView: View {
                     .font(.caption.weight(.semibold))
                 Spacer()
                 Button("Refresh") {
-                    helperService.refresh()
+                    refreshHelperStatus()
                 }
                 .controlSize(.small)
             }
@@ -297,43 +295,121 @@ struct CompanionRootView: View {
         }
     }
 
+    private func ensureAgent() -> CompanionAgent {
+        if let agent {
+            return agent
+        }
+
+        let createdAgent = CompanionAgent(store: store) {
+            executorConfiguration
+        } shouldDeferCodexCLIExecution: {
+            helperService.state == .enabled
+        }
+        agent = createdAgent
+        return createdAgent
+    }
+
+    private func refreshHelperStatus() {
+        helperService.refresh()
+        stopForegroundPollingIfHelperIsEnabled()
+    }
+
+    private func stopForegroundPollingIfHelperIsEnabled() {
+        guard helperService.state == .enabled else { return }
+        agent?.stop()
+    }
+
     private func perform(_ action: HelperServiceAction) {
         switch action {
         case .register:
             helperService.register()
+            stopForegroundPollingIfHelperIsEnabled()
         case .unregister:
             helperService.unregister()
+            if helperService.state != .enabled {
+                ensureAgent().start()
+            }
         }
         pendingHelperAction = nil
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
-            Button(agent?.isRunning == true ? "Stop Foreground Polling" : "Start Foreground Polling") {
-                if agent?.isRunning == true {
-                    agent?.stop()
-                } else {
-                    agent?.start()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Button(foregroundPollingButtonTitle) {
+                    if agent?.isRunning == true {
+                        agent?.stop()
+                    } else {
+                        ensureAgent().start()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("Sync Now") {
+                    Task { await store.syncNow() }
+                }
+
+                if let lastTick = agent?.lastTick {
+                    Text("Last tick: \(lastTick.formatted(date: .omitted, time: .standard))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .buttonStyle(.borderedProminent)
 
-            Button("Sync Now") {
-                Task { await store.syncNow() }
-            }
-
-            if let lastTick = agent?.lastTick {
-                Text("Last tick: \(lastTick.formatted(date: .omitted, time: .standard))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text(foregroundPollingDetail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .companionPanel()
     }
 
+    private var foregroundPollingButtonTitle: String {
+        if agent?.isRunning == true {
+            return "Stop Foreground Polling"
+        }
+        if helperService.state == .enabled {
+            return "Start Foreground Polling Anyway"
+        }
+        return "Start Foreground Polling"
+    }
+
+    private var foregroundPollingDetail: String {
+        if agent?.isRunning == true, helperService.state == .enabled {
+            return "Foreground polling is running while the background helper is also enabled. This is useful for debugging, but it creates duplicate CloudKit reads."
+        }
+        if agent?.isRunning == true {
+            return "Foreground polling is handling CloudKit while this app is open."
+        }
+        if helperService.state == .enabled {
+            return "Background helper is handling CloudKit polling. Foreground polling stays idle to avoid duplicate reads and extra rate limit pressure."
+        }
+        return "Foreground polling is idle. Start it here when the background helper is unavailable."
+    }
+
+    private var pollingPillIcon: String {
+        if agent?.isRunning == true {
+            return helperService.state == .enabled ? "exclamationmark.arrow.triangle.2.circlepath" : "antenna.radiowaves.left.and.right"
+        }
+        if helperService.state == .enabled {
+            return "wrench.and.screwdriver.fill"
+        }
+        return "pause.circle"
+    }
+
+    private var pollingPillText: String {
+        if agent?.isRunning == true {
+            return helperService.state == .enabled ? "Foreground + helper" : "Foreground polling"
+        }
+        if helperService.state == .enabled {
+            return "Helper polling"
+        }
+        return "Foreground idle"
+    }
+
     private var preflightPanel: some View {
         CompanionPreflightPanel(checks: preflightChecks) {
-            helperService.refresh()
+            refreshHelperStatus()
             writeBackgroundAgentConfiguration()
             Task { await store.syncNow(includeHistory: false) }
         }
@@ -372,6 +448,9 @@ struct CompanionRootView: View {
 
     private var pollingPreflightCheck: CompanionPreflightCheck {
         if agent?.isRunning == true {
+            if helperService.state == .enabled {
+                return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Active while background helper is enabled; use this only for debugging.", state: .warning)
+            }
             return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Active.", state: .success)
         }
         if helperService.state == .enabled {
