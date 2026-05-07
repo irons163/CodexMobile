@@ -5,6 +5,8 @@ struct CompanionRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var agent: CompanionAgent?
     @State private var helperService = CodexHelperServiceController()
+    @State private var helperRuntimeStatus: CodexBackgroundAgentStatus?
+    @State private var helperRuntimeStatusError: String?
     @State private var pendingHelperAction: HelperServiceAction?
     @State private var historyImportState = HistoryImportState.idle
     @State private var transcriptImportState = TranscriptImportState.idle
@@ -117,12 +119,24 @@ struct CompanionRootView: View {
         }
         .task {
             helperService.refresh()
+            refreshHelperRuntimeStatus()
             writeBackgroundAgentConfiguration()
             let currentAgent = ensureAgent()
             if helperService.state == .enabled {
                 currentAgent.stop()
             } else {
                 currentAgent.start()
+            }
+
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    break
+                }
+                helperService.refresh()
+                refreshHelperRuntimeStatus()
+                stopForegroundPollingIfHelperIsEnabled()
             }
         }
         .onChange(of: executionModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
@@ -261,6 +275,10 @@ struct CompanionRootView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Divider()
+
+            helperRuntimeStatusView
         }
         .padding(12)
         .background(CompanionTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -282,6 +300,100 @@ struct CompanionRootView: View {
             backgroundAgentConfigMessage = "Background agent config synced. Helper will poll CloudKit when registered."
         } catch {
             backgroundAgentConfigMessage = "Could not write background agent config: \(error.localizedDescription)"
+        }
+    }
+
+    private var helperRuntimeStatusView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(helperRuntimeTitle, systemImage: helperRuntimeIcon)
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if let helperRuntimeStatus {
+                    Text(helperRuntimeStatus.updatedAt, style: .relative)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isHelperRuntimeStatusStale ? .orange : .secondary)
+                }
+            }
+
+            Text(helperRuntimeMessage)
+                .font(.caption)
+                .foregroundStyle(isHelperRuntimeStatusStale ? .orange : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let activeTaskPrompt = helperRuntimeStatus?.activeTaskPrompt, !activeTaskPrompt.isEmpty {
+                Text(activeTaskPrompt)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            if let nextPoll = helperRuntimeStatus?.nextCloudKitPollAllowedAt, Date() < nextPoll {
+                Text("Next CloudKit poll: \(nextPoll.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var helperRuntimeTitle: String {
+        if helperRuntimeStatusError != nil {
+            return "Helper activity unavailable"
+        }
+        guard let helperRuntimeStatus else {
+            return "No helper activity yet"
+        }
+        if isHelperRuntimeStatusStale {
+            return "Helper activity stale"
+        }
+        return helperRuntimeStatus.state.capitalized
+    }
+
+    private var helperRuntimeIcon: String {
+        guard helperRuntimeStatusError == nil else { return "exclamationmark.triangle" }
+        guard let helperRuntimeStatus else { return "clock.badge.questionmark" }
+        if isHelperRuntimeStatusStale { return "exclamationmark.clock" }
+        switch helperRuntimeStatus.state {
+        case "idle":
+            return "checkmark.circle"
+        case "polling", "handling":
+            return "arrow.triangle.2.circlepath"
+        case "backoff":
+            return "hourglass"
+        case "error":
+            return "exclamationmark.triangle"
+        default:
+            return "clock"
+        }
+    }
+
+    private var helperRuntimeMessage: String {
+        if let helperRuntimeStatusError {
+            return helperRuntimeStatusError
+        }
+        guard let helperRuntimeStatus else {
+            return "The helper has not written a runtime status file yet."
+        }
+        if isHelperRuntimeStatusStale {
+            return "\(helperRuntimeStatus.message) Last update is older than 2 minutes."
+        }
+        return helperRuntimeStatus.message
+    }
+
+    private var isHelperRuntimeStatusStale: Bool {
+        guard let helperRuntimeStatus else { return false }
+        return Date().timeIntervalSince(helperRuntimeStatus.updatedAt) > 120
+    }
+
+    private func refreshHelperRuntimeStatus() {
+        do {
+            helperRuntimeStatus = try CodexBackgroundAgentStatus.load()
+            helperRuntimeStatusError = nil
+        } catch CocoaError.fileReadNoSuchFile {
+            helperRuntimeStatus = nil
+            helperRuntimeStatusError = nil
+        } catch {
+            helperRuntimeStatusError = "Could not read helper activity: \(error.localizedDescription)"
         }
     }
 
@@ -311,6 +423,7 @@ struct CompanionRootView: View {
 
     private func refreshHelperStatus() {
         helperService.refresh()
+        refreshHelperRuntimeStatus()
         stopForegroundPollingIfHelperIsEnabled()
     }
 

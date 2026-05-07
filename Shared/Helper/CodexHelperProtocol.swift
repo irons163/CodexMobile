@@ -55,6 +55,36 @@ struct CodexBackgroundAgentConfiguration: Codable, Hashable {
     }
 }
 
+struct CodexBackgroundAgentStatus: Codable, Hashable {
+    var schemaVersion: Int
+    var updatedAt: Date
+    var state: String
+    var message: String
+    var deviceID: String?
+    var deviceName: String?
+    var nextCloudKitPollAllowedAt: Date?
+    var activeTaskID: String?
+    var activeTaskPrompt: String?
+
+    static var fileURL: URL {
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/CodexMobile", isDirectory: true)
+            .appendingPathComponent("companion-agent-status.json")
+    }
+
+    static func load() throws -> CodexBackgroundAgentStatus {
+        let data = try Data(contentsOf: fileURL)
+        return try JSONDecoder().decode(CodexBackgroundAgentStatus.self, from: data)
+    }
+
+    func save() throws {
+        let directory = Self.fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(self)
+        try data.write(to: Self.fileURL, options: .atomic)
+    }
+}
+
 struct CodexHelperExecutionRequest: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var taskID: String

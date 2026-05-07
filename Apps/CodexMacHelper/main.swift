@@ -514,6 +514,7 @@ private final class BackgroundCloudAgent {
     }
 
     func run() async {
+        writeRuntimeStatus(state: "starting", message: "Background helper started.")
         while !Task.isCancelled {
             await tick()
             try? await Task.sleep(for: Self.pollInterval)
@@ -523,19 +524,27 @@ private final class BackgroundCloudAgent {
     private func tick() async {
         do {
             if let nextCloudKitPollAllowedAt, Date() < nextCloudKitPollAllowedAt {
+                let waitDescription = cloudKitBackoffWaitDescription(until: nextCloudKitPollAllowedAt)
+                writeRuntimeStatus(
+                    state: "backoff",
+                    message: "CloudKit polling paused for \(waitDescription).",
+                    nextCloudKitPollAllowedAt: nextCloudKitPollAllowedAt
+                )
                 NSLog(
                     "CodexMacHelper CloudKit polling paused for %@ until %@",
-                    cloudKitBackoffWaitDescription(until: nextCloudKitPollAllowedAt),
+                    waitDescription,
                     nextCloudKitPollAllowedAt.formatted(date: .omitted, time: .shortened)
                 )
                 return
             }
+            nextCloudKitPollAllowedAt = nil
 
             let configuration = try CodexBackgroundAgentConfiguration.load()
             guard configuration.schemaVersion == CodexHelperProtocol.schemaVersion else {
                 throw BackgroundAgentError.invalidConfiguration
             }
 
+            writeRuntimeStatus(state: "polling", message: "Refreshing CloudKit relay records.", configuration: configuration)
             try await prepareCloudKitIfNeeded()
             try await heartbeatIfNeeded(configuration)
             let fetchedTasks = try await fetchTasks()
@@ -552,17 +561,67 @@ private final class BackgroundCloudAgent {
                 }
                 .sorted { $0.createdAt < $1.createdAt }
 
+            if tasks.isEmpty {
+                writeRuntimeStatus(state: "idle", message: "No queued tasks for this Mac.", configuration: configuration)
+            } else {
+                writeRuntimeStatus(
+                    state: "handling",
+                    message: "Handling \(tasks.count) queued task\(tasks.count == 1 ? "" : "s").",
+                    configuration: configuration
+                )
+            }
+
             for task in tasks where !isHandlingTaskIDs.contains(task.id) {
                 isHandlingTaskIDs.insert(task.id)
                 await handle(task, configuration: configuration)
                 isHandlingTaskIDs.remove(task.id)
             }
+            if !tasks.isEmpty {
+                writeRuntimeStatus(state: "idle", message: "Finished queued task sweep.", configuration: configuration)
+            }
         } catch CocoaError.fileReadNoSuchFile {
+            writeRuntimeStatus(state: "waiting", message: "Waiting for Companion settings.")
             return
         } catch {
-            recordCloudKitBackoffIfNeeded(for: error)
+            let retryAt = recordCloudKitBackoffIfNeeded(for: error)
+            writeRuntimeStatus(
+                state: retryAt == nil ? "error" : "backoff",
+                message: retryAt.map { "CloudKit polling paused for \(cloudKitBackoffWaitDescription(until: $0))." } ?? "Background polling failed: \(error.localizedDescription)",
+                nextCloudKitPollAllowedAt: retryAt
+            )
             NSLog("CodexMacHelper background polling failed: %@", error.localizedDescription)
         }
+    }
+
+    private func writeRuntimeStatus(
+        state: String,
+        message: String,
+        configuration: CodexBackgroundAgentConfiguration? = nil,
+        nextCloudKitPollAllowedAt: Date? = nil,
+        activeTask: BackgroundTask? = nil
+    ) {
+        let status = CodexBackgroundAgentStatus(
+            schemaVersion: CodexHelperProtocol.schemaVersion,
+            updatedAt: Date(),
+            state: state,
+            message: message,
+            deviceID: configuration?.deviceID,
+            deviceName: configuration?.deviceName,
+            nextCloudKitPollAllowedAt: nextCloudKitPollAllowedAt ?? self.nextCloudKitPollAllowedAt,
+            activeTaskID: activeTask?.id,
+            activeTaskPrompt: activeTask.map { taskSummary($0) }
+        )
+        do {
+            try status.save()
+        } catch {
+            NSLog("CodexMacHelper could not write runtime status: %@", error.localizedDescription)
+        }
+    }
+
+    private func taskSummary(_ task: BackgroundTask) -> String {
+        let trimmed = task.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 120 else { return trimmed }
+        return "\(trimmed.prefix(120))..."
     }
 
     private func recoverStaleRunningTasks(_ tasks: [BackgroundTask]) async throws {
@@ -588,6 +647,7 @@ private final class BackgroundCloudAgent {
     }
 
     private func handle(_ task: BackgroundTask, configuration: CodexBackgroundAgentConfiguration) async {
+        writeRuntimeStatus(state: "handling", message: "Checking task approval.", configuration: configuration, activeTask: task)
         do {
             if let approval = try await approval(for: task.id) {
                 try await handle(task, approval: approval, configuration: configuration)
@@ -608,6 +668,7 @@ private final class BackgroundCloudAgent {
                     status: "failed",
                     onlyIfCurrent: ["queued", "needsApproval", "running"]
                 )
+                writeRuntimeStatus(state: "error", message: "Task failed: \(error.localizedDescription)", configuration: configuration, activeTask: task)
             } catch {
                 return
             }
@@ -621,12 +682,15 @@ private final class BackgroundCloudAgent {
     ) async throws {
         switch approval.status {
         case "pending":
+            writeRuntimeStatus(state: "waiting", message: "Waiting for mobile approval.", configuration: configuration, activeTask: task)
             if task.status == "queued" {
                 _ = try await updateTaskStatus(taskID: task.id, status: "needsApproval", onlyIfCurrent: ["queued"])
             }
         case "approved":
+            writeRuntimeStatus(state: "running", message: "Running approved task.", configuration: configuration, activeTask: task)
             try await run(task, approval: approval, configuration: configuration)
         case "rejected":
+            writeRuntimeStatus(state: "cancelled", message: "Mobile approval was rejected.", configuration: configuration, activeTask: task)
             _ = try? await appendEvent(taskID: task.id, kind: "status", message: "Approval was rejected on the mobile controller.")
             _ = try await updateTaskStatus(taskID: task.id, status: "cancelled", onlyIfCurrent: ["queued", "needsApproval"])
         default:
@@ -647,6 +711,7 @@ private final class BackgroundCloudAgent {
         guard didStart else { return }
 
         if approval.executionMode == "dryRun" {
+            writeRuntimeStatus(state: "running", message: "Dry-run task is executing.", configuration: configuration, activeTask: task)
             try await appendEvent(taskID: task.id, kind: "log", message: "Background helper received prompt for workspace '\(task.workspaceAlias)'.")
             try await Task.sleep(for: .seconds(1))
             guard try await liveTaskStatus(taskID: task.id) == "running" else { return }
@@ -663,6 +728,7 @@ private final class BackgroundCloudAgent {
         )
         _ = try request.validatedWorkspacePath()
 
+        writeRuntimeStatus(state: "running", message: "Codex CLI is executing.", configuration: configuration, activeTask: task)
         try await appendEvent(
             taskID: task.id,
             kind: "log",
@@ -1173,8 +1239,9 @@ private final class BackgroundCloudAgent {
         zoneChangeToken = nil
     }
 
-    private func recordCloudKitBackoffIfNeeded(for error: any Error) {
-        guard let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) else { return }
+    @discardableResult
+    private func recordCloudKitBackoffIfNeeded(for error: any Error) -> Date? {
+        guard let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) else { return nil }
         let retryAt = Date().addingTimeInterval(retryAfterSeconds)
         nextCloudKitPollAllowedAt = retryAt
         NSLog(
@@ -1182,6 +1249,7 @@ private final class BackgroundCloudAgent {
             cloudKitBackoffWaitDescription(until: retryAt),
             retryAt.formatted(date: .omitted, time: .shortened)
         )
+        return retryAt
     }
 
     private func cloudKitRetryAfterSeconds(for error: any Error) -> TimeInterval? {
