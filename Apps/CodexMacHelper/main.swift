@@ -15,6 +15,21 @@ private let codexExecutionPath = [
     "/sbin"
 ].joined(separator: ":")
 
+private func cloudKitBackoffWaitDescription(until retryAt: Date, now: Date = Date()) -> String {
+    let remainingSeconds = max(0, Int(ceil(retryAt.timeIntervalSince(now))))
+    if remainingSeconds >= 3600 {
+        let hours = remainingSeconds / 3600
+        let minutes = (remainingSeconds % 3600) / 60
+        return minutes > 0 ? "\(hours) hr \(minutes) min" : "\(hours) hr"
+    }
+    if remainingSeconds >= 60 {
+        let minutes = remainingSeconds / 60
+        let seconds = remainingSeconds % 60
+        return seconds > 0 ? "\(minutes) min \(seconds) sec" : "\(minutes) min"
+    }
+    return "\(remainingSeconds) sec"
+}
+
 private enum BackgroundCloudSchema {
     static let containerIdentifier = "iCloud.com.phil.CodexMobile"
     static let zoneName = "CodexRelayZone"
@@ -508,7 +523,11 @@ private final class BackgroundCloudAgent {
     private func tick() async {
         do {
             if let nextCloudKitPollAllowedAt, Date() < nextCloudKitPollAllowedAt {
-                NSLog("CodexMacHelper CloudKit polling paused until %@", nextCloudKitPollAllowedAt.formatted(date: .omitted, time: .shortened))
+                NSLog(
+                    "CodexMacHelper CloudKit polling paused for %@ until %@",
+                    cloudKitBackoffWaitDescription(until: nextCloudKitPollAllowedAt),
+                    nextCloudKitPollAllowedAt.formatted(date: .omitted, time: .shortened)
+                )
                 return
             }
 
@@ -1158,7 +1177,11 @@ private final class BackgroundCloudAgent {
         guard let retryAfterSeconds = cloudKitRetryAfterSeconds(for: error) else { return }
         let retryAt = Date().addingTimeInterval(retryAfterSeconds)
         nextCloudKitPollAllowedAt = retryAt
-        NSLog("CodexMacHelper CloudKit throttled; polling will resume after %@", retryAt.formatted(date: .omitted, time: .shortened))
+        NSLog(
+            "CodexMacHelper CloudKit throttled; polling paused for %@ until %@",
+            cloudKitBackoffWaitDescription(until: retryAt),
+            retryAt.formatted(date: .omitted, time: .shortened)
+        )
     }
 
     private func cloudKitRetryAfterSeconds(for error: any Error) -> TimeInterval? {

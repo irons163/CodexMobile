@@ -20,6 +20,21 @@ private extension CodexTaskStatus {
     }
 }
 
+fileprivate func cloudKitBackoffWaitDescription(until retryAt: Date, now: Date = Date()) -> String {
+    let remainingSeconds = max(0, Int(ceil(retryAt.timeIntervalSince(now))))
+    if remainingSeconds >= 3600 {
+        let hours = remainingSeconds / 3600
+        let minutes = (remainingSeconds % 3600) / 60
+        return minutes > 0 ? "\(hours) hr \(minutes) min" : "\(hours) hr"
+    }
+    if remainingSeconds >= 60 {
+        let minutes = remainingSeconds / 60
+        let seconds = remainingSeconds % 60
+        return seconds > 0 ? "\(minutes) min \(seconds) sec" : "\(minutes) min"
+    }
+    return "\(remainingSeconds) sec"
+}
+
 struct CodexCloudSyncReport: Equatable {
     enum Outcome: Equatable {
         case success
@@ -87,7 +102,7 @@ enum CloudKitBackoffError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .throttled(let date):
-            "CloudKit is throttling requests. Retrying after \(date.formatted(date: .omitted, time: .shortened))."
+            "CloudKit is throttling requests. Waiting \(cloudKitBackoffWaitDescription(until: date)) before retrying at \(date.formatted(date: .omitted, time: .shortened))."
         }
     }
 }
@@ -409,7 +424,7 @@ final class CodexCloudStore {
     }
 
     private func cloudKitBackoffMessage(until retryAt: Date) -> String {
-        "CloudKit is throttling requests. Retrying after \(retryAt.formatted(date: .omitted, time: .shortened))."
+        "CloudKit is throttling requests. Waiting \(cloudKitBackoffWaitDescription(until: retryAt)) before retrying at \(retryAt.formatted(date: .omitted, time: .shortened))."
     }
 
     private func cloudKitRetryAfterSeconds(for error: any Error) -> TimeInterval? {
