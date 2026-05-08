@@ -63,6 +63,7 @@ When the controller and Mac companion are on the same local network, the iOS app
 4. Tap `New Task`, select the Mac, and send a prompt.
 5. If the selected Mac is reachable over Bonjour and the companion advertises `Dry Run`, enter the 6-digit pairing code shown in the Mac companion window the first time you pair this controller. After that, LAN dry-run tasks are signed locally and run without waiting for CloudKit.
 6. If the Mac advertises `Codex CLI`, review the local CLI card and approve the task before sending if you want it to run over LAN. Otherwise it uses the CloudKit approval relay.
+7. Local Codex CLI returns to the task list after the first running snapshot, then keeps merging LAN log snapshots in the background while the helper runs.
 7. Open the task on iOS, approve or reject the Mac approval request, then watch the timeline update.
 
 ## End-to-end validation

@@ -451,7 +451,11 @@ struct TaskComposerView: View {
                     workspaceAlias: normalizedWorkspace,
                     pairingCode: requiresLocalPairing ? normalizedLocalPairingCode : "",
                     localApproval: localApproval,
-                    to: localCompanion
+                    to: localCompanion,
+                    returnAfterFirstSnapshot: localApproval != nil,
+                    onStreamError: { message in
+                        store.recordLocalNetworkError("Local relay stream failed: \(message)")
+                    }
                 ) { snapshot in
                     store.applyLocalNetworkSnapshot(snapshot)
                 }

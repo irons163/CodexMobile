@@ -467,6 +467,8 @@ struct CodexLocalTaskClient {
         pairingCode: String,
         localApproval: CodexLocalTaskApproval? = nil,
         to companion: CodexLocalCompanion,
+        returnAfterFirstSnapshot: Bool = false,
+        onStreamError: (@MainActor (String) -> Void)? = nil,
         onSnapshot: @escaping @MainActor (CodexLocalTaskSnapshot) -> Void
     ) async throws -> CodexLocalTaskSnapshot {
         let connection = NWConnection(to: companion.endpoint, using: .tcp)
@@ -493,6 +495,35 @@ struct CodexLocalTaskClient {
             CodexLocalNetworkEnvelope(kind: .createTask, request: request, snapshot: nil, errorMessage: nil)
         )
 
+        let stream = CodexLocalTaskStream(
+            connection: connection,
+            reader: reader,
+            onSnapshot: onSnapshot,
+            onStreamError: onStreamError
+        )
+        return try await stream.read(returnAfterFirstSnapshot: returnAfterFirstSnapshot)
+    }
+}
+
+private final class CodexLocalTaskStream: @unchecked Sendable {
+    private let connection: NWConnection
+    private let reader: CodexLocalLineReader
+    private let onSnapshot: @MainActor (CodexLocalTaskSnapshot) -> Void
+    private let onStreamError: (@MainActor (String) -> Void)?
+
+    init(
+        connection: NWConnection,
+        reader: CodexLocalLineReader,
+        onSnapshot: @escaping @MainActor (CodexLocalTaskSnapshot) -> Void,
+        onStreamError: (@MainActor (String) -> Void)?
+    ) {
+        self.connection = connection
+        self.reader = reader
+        self.onSnapshot = onSnapshot
+        self.onStreamError = onStreamError
+    }
+
+    func read(returnAfterFirstSnapshot: Bool) async throws -> CodexLocalTaskSnapshot {
         while true {
             let envelope = try await reader.readEnvelope()
             switch envelope.kind {
@@ -503,12 +534,29 @@ struct CodexLocalTaskClient {
                     connection.cancel()
                     return snapshot
                 }
+                if returnAfterFirstSnapshot {
+                    Task {
+                        await drain()
+                    }
+                    return snapshot
+                }
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
             case .createTask:
                 break
             }
+        }
+    }
+
+    private func drain() async {
+        do {
+            _ = try await read(returnAfterFirstSnapshot: false)
+        } catch {
+            connection.cancel()
+            guard let onStreamError else { return }
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            await onStreamError(message)
         }
     }
 }
