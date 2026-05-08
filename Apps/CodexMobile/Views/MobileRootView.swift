@@ -192,7 +192,7 @@ struct MobileRootView: View {
 
             Section {
                 LocalRelayStatusCard(
-                    localCount: localBrowser.companions.count,
+                    companions: localBrowser.companions,
                     isBrowsing: localBrowser.isBrowsing,
                     statusMessage: localBrowser.statusMessage
                 )
@@ -2002,29 +2002,67 @@ private struct EmptyMacCompanionCard: View {
 }
 
 private struct LocalRelayStatusCard: View {
-    let localCount: Int
+    let companions: [CodexLocalCompanion]
     let isBrowsing: Bool
     let statusMessage: String?
     @Environment(\.colorScheme) private var colorScheme
 
+    private var localCount: Int {
+        companions.count
+    }
+
+    private var dryRunCount: Int {
+        companions.filter(\.supportsImmediateLocalTasks).count
+    }
+
+    private var cliCount: Int {
+        companions.filter(\.supportsLocalCLI).count
+    }
+
     private var title: String {
-        localCount == 0 ? "Local relay" : "Local relay ready"
+        if localCount == 0 {
+            return "Local relay"
+        }
+        if cliCount > 0 && dryRunCount == 0 {
+            return "Local CLI ready"
+        }
+        if cliCount > 0 && dryRunCount > 0 {
+            return "Local relay mixed"
+        }
+        return "Local relay ready"
     }
 
     private var detail: String {
         if localCount > 0 {
-            return "\(localCount) Mac companion\(localCount == 1 ? "" : "s") reachable on this network. New tasks will try LAN first, then fall back to CloudKit."
+            let dryRunText = dryRunCount == 0 ? nil : "\(dryRunCount) dry-run"
+            let cliText = cliCount == 0 ? nil : "\(cliCount) CLI"
+            let modeText = [dryRunText, cliText].compactMap(\.self).joined(separator: ", ")
+            return "\(localCount) Mac companion\(localCount == 1 ? "" : "s") reachable on this network\(modeText.isEmpty ? "" : ": \(modeText)"). New tasks can use signed LAN when available, then fall back to CloudKit."
         }
         return statusMessage ?? "Looking for Mac companions advertised on this Wi-Fi network."
     }
 
+    private var icon: String {
+        if localCount == 0 {
+            return "network"
+        }
+        if cliCount > 0 && dryRunCount == 0 {
+            return "terminal.fill"
+        }
+        return "bolt.horizontal.icloud.fill"
+    }
+
+    private var tint: Color {
+        localCount > 0 ? .green : .blue
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: localCount > 0 ? "bolt.horizontal.icloud.fill" : "network")
+            Image(systemName: icon)
                 .font(.headline)
-                .foregroundStyle(localCount > 0 ? .green : .blue)
+                .foregroundStyle(tint)
                 .frame(width: 36, height: 36)
-                .background(MobileTheme.tintFill(localCount > 0 ? .green : .blue, colorScheme), in: Circle())
+                .background(MobileTheme.tintFill(tint, colorScheme), in: Circle())
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
