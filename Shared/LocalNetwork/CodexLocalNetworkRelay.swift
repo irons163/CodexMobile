@@ -124,7 +124,12 @@ enum CodexLocalPairingStore {
 }
 
 enum CodexLocalPairedControllerStore {
+    private static let controllerIndexKey = "CodexLocalPairing.controllerIDs"
     private static let publicKeyPrefix = "CodexLocalPairing.controllerPublicKey."
+
+    static var pairedControllerCount: Int {
+        controllerIDs.count
+    }
 
     static func publicKey(for controllerID: String) -> String? {
         UserDefaults.standard.string(forKey: publicKeyPrefix + controllerID)
@@ -132,10 +137,31 @@ enum CodexLocalPairedControllerStore {
 
     static func setPublicKey(_ publicKey: String, for controllerID: String) {
         UserDefaults.standard.set(publicKey, forKey: publicKeyPrefix + controllerID)
+        var ids = Set(controllerIDs)
+        ids.insert(controllerID)
+        saveControllerIDs(ids)
     }
 
     static func clearPublicKey(for controllerID: String) {
         UserDefaults.standard.removeObject(forKey: publicKeyPrefix + controllerID)
+        var ids = Set(controllerIDs)
+        ids.remove(controllerID)
+        saveControllerIDs(ids)
+    }
+
+    static func clearAll() {
+        for controllerID in controllerIDs {
+            UserDefaults.standard.removeObject(forKey: publicKeyPrefix + controllerID)
+        }
+        UserDefaults.standard.removeObject(forKey: controllerIndexKey)
+    }
+
+    private static var controllerIDs: [String] {
+        UserDefaults.standard.stringArray(forKey: controllerIndexKey) ?? []
+    }
+
+    private static func saveControllerIDs(_ ids: Set<String>) {
+        UserDefaults.standard.set(ids.sorted(), forKey: controllerIndexKey)
     }
 }
 

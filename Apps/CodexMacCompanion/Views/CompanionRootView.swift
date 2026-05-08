@@ -7,6 +7,7 @@ struct CompanionRootView: View {
     @State private var helperService = CodexHelperServiceController()
     @State private var localServer = CodexLocalCompanionServer()
     @State private var localPairingCode = CodexLocalNetwork.makePairingCode()
+    @State private var pairedLocalControllerCount = CodexLocalPairedControllerStore.pairedControllerCount
     @State private var helperRuntimeStatus: CodexBackgroundAgentStatus?
     @State private var helperRuntimeStatusError: String?
     @State private var pendingHelperAction: HelperServiceAction?
@@ -124,6 +125,7 @@ struct CompanionRootView: View {
         .task {
             helperService.refresh()
             refreshHelperRuntimeStatus()
+            refreshPairedLocalControllerCount()
             writeBackgroundAgentConfiguration()
             startLocalRelayIfNeeded()
             let currentAgent = ensureAgent()
@@ -339,6 +341,28 @@ struct CompanionRootView: View {
             .padding(12)
             .background(CompanionTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
+            HStack(alignment: .center, spacing: 12) {
+                Label("Paired controllers", systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Text("\(pairedLocalControllerCount)")
+                    .font(.caption.monospacedDigit().weight(.bold))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                Button("Forget All") {
+                    CodexLocalPairedControllerStore.clearAll()
+                    refreshPairedLocalControllerCount()
+                    localPairingCode = CodexLocalNetwork.makePairingCode()
+                }
+                .controlSize(.small)
+                .disabled(pairedLocalControllerCount == 0)
+            }
+            .padding(12)
+            .background(CompanionTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
             if let lastRequestSummary = localServer.lastRequestSummary {
                 Text("Last local request: \(lastRequestSummary)")
                     .font(.caption2.monospacedDigit())
@@ -463,6 +487,10 @@ struct CompanionRootView: View {
         } catch {
             helperRuntimeStatusError = "Could not read helper activity: \(error.localizedDescription)"
         }
+    }
+
+    private func refreshPairedLocalControllerCount() {
+        pairedLocalControllerCount = CodexLocalPairedControllerStore.pairedControllerCount
     }
 
     private var helperConfirmationPresented: Binding<Bool> {
@@ -1405,6 +1433,7 @@ struct CompanionRootView: View {
                     throw CodexLocalNetworkError.remoteError("Local device key changed. Enter the current Mac pairing code to pair again.")
                 }
                 CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
+                refreshPairedLocalControllerCount()
                 localPairingCode = CodexLocalNetwork.makePairingCode()
                 return true
             }
@@ -1416,6 +1445,7 @@ struct CompanionRootView: View {
         }
 
         CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
+        refreshPairedLocalControllerCount()
         localPairingCode = CodexLocalNetwork.makePairingCode()
         return true
     }
