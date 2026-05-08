@@ -5,6 +5,7 @@ enum CodexLocalNetwork {
     static let schemaVersion = 1
     static let serviceType = "_codexmobile._tcp"
     static let servicePrefix = "Codex-"
+    static let pairingCodeLength = 6
 
     static func serviceName(deviceID: String) -> String {
         servicePrefix + deviceID
@@ -14,6 +15,32 @@ enum CodexLocalNetwork {
         guard name.hasPrefix(servicePrefix) else { return nil }
         let id = String(name.dropFirst(servicePrefix.count))
         return id.isEmpty ? nil : id
+    }
+
+    static func makePairingCode() -> String {
+        String(format: "%06d", Int.random(in: 0...999_999))
+    }
+
+    static func normalizedPairingCode(_ code: String) -> String {
+        String(code.filter(\.isNumber).prefix(pairingCodeLength))
+    }
+}
+
+enum CodexLocalPairingStore {
+    private static let prefix = "CodexLocalPairing.code."
+
+    static func code(for deviceID: String) -> String {
+        UserDefaults.standard.string(forKey: prefix + deviceID) ?? ""
+    }
+
+    static func setCode(_ code: String, for deviceID: String) {
+        let normalizedCode = CodexLocalNetwork.normalizedPairingCode(code)
+        guard normalizedCode.count == CodexLocalNetwork.pairingCodeLength else { return }
+        UserDefaults.standard.set(normalizedCode, forKey: prefix + deviceID)
+    }
+
+    static func clearCode(for deviceID: String) {
+        UserDefaults.standard.removeObject(forKey: prefix + deviceID)
     }
 }
 
@@ -47,6 +74,7 @@ struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
     var requestID: String
     var sourceDeviceID: String
     var sourceDeviceName: String
+    var pairingCode: String
     var workspaceAlias: String
     var prompt: String
     var requestedAt: Date
@@ -192,6 +220,7 @@ struct CodexLocalTaskClient {
     func submit(
         prompt: String,
         workspaceAlias: String,
+        pairingCode: String,
         to companion: CodexLocalCompanion,
         onSnapshot: @escaping @MainActor (CodexLocalTaskSnapshot) -> Void
     ) async throws -> CodexLocalTaskSnapshot {
@@ -205,6 +234,7 @@ struct CodexLocalTaskClient {
             requestID: UUID().uuidString,
             sourceDeviceID: DeviceIdentity.id,
             sourceDeviceName: await DeviceIdentity.displayName,
+            pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
             workspaceAlias: workspaceAlias.isEmpty ? "default" : workspaceAlias,
             prompt: prompt,
             requestedAt: Date()

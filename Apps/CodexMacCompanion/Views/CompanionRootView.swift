@@ -6,6 +6,7 @@ struct CompanionRootView: View {
     @State private var agent: CompanionAgent?
     @State private var helperService = CodexHelperServiceController()
     @State private var localServer = CodexLocalCompanionServer()
+    @State private var localPairingCode = CodexLocalNetwork.makePairingCode()
     @State private var helperRuntimeStatus: CodexBackgroundAgentStatus?
     @State private var helperRuntimeStatusError: String?
     @State private var pendingHelperAction: HelperServiceAction?
@@ -318,13 +319,33 @@ struct CompanionRootView: View {
                 .controlSize(.small)
             }
 
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Pairing code")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(localPairingCode)
+                        .font(.system(size: 28, weight: .black, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+
+                Spacer()
+
+                Button("New Code") {
+                    localPairingCode = CodexLocalNetwork.makePairingCode()
+                }
+                .controlSize(.small)
+            }
+            .padding(12)
+            .background(CompanionTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
             if let lastRequestSummary = localServer.lastRequestSummary {
                 Text("Last local request: \(lastRequestSummary)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
-            Text("Codex CLI over LAN is disabled until device pairing is added. CloudKit approval remains the path for real executor access.")
+            Text("Local dry-run tasks require this code. Codex CLI over LAN remains disabled until signed device-key pairing is added; CloudKit approval stays the path for real executor access.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -631,7 +652,7 @@ struct CompanionRootView: View {
             return CompanionPreflightCheck(
                 id: "local-network",
                 title: "Local relay",
-                detail: localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType).",
+                detail: localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType); pairing code required.",
                 state: .success
             )
         }
@@ -1296,6 +1317,10 @@ struct CompanionRootView: View {
         _ request: CodexLocalTaskRequest,
         emit: @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
     ) async throws {
+        guard CodexLocalNetwork.normalizedPairingCode(request.pairingCode) == localPairingCode else {
+            throw CodexLocalNetworkError.remoteError("Local pairing code did not match. Enter the current code shown on the Mac companion.")
+        }
+
         guard executorConfiguration.executionMode == .dryRun else {
             throw CodexLocalNetworkError.remoteError("Local network relay currently supports Dry Run only. Use CloudKit approval for Codex CLI tasks.")
         }

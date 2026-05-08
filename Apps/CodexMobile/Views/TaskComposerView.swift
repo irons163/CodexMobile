@@ -8,6 +8,7 @@ struct TaskComposerView: View {
     @State private var prompt: String
     @State private var workspaceAlias: String
     @State private var selectedDeviceID: String?
+    @State private var localPairingCode = ""
     @State private var isSubmitting = false
     @FocusState private var isPromptFocused: Bool
 
@@ -56,8 +57,19 @@ struct TaskComposerView: View {
         prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var normalizedLocalPairingCode: String {
+        CodexLocalNetwork.normalizedPairingCode(localPairingCode)
+    }
+
+    private var requiresLocalPairing: Bool {
+        selectedLocalCompanion != nil
+    }
+
     private var canSend: Bool {
-        !trimmedPrompt.isEmpty && !macDevices.isEmpty && !isSubmitting
+        !trimmedPrompt.isEmpty
+            && !macDevices.isEmpty
+            && !isSubmitting
+            && (!requiresLocalPairing || normalizedLocalPairingCode.count == CodexLocalNetwork.pairingCodeLength)
     }
 
     var body: some View {
@@ -66,6 +78,7 @@ struct TaskComposerView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     composerHero
                     targetMacCard
+                    localPairingCard
                     workspaceCard
                     promptCard
                     safetyCard
@@ -90,6 +103,10 @@ struct TaskComposerView: View {
                 if store.backendMode == .simulatorDemo && prompt.isEmpty {
                     prompt = "Run a simulator demo task and show the dry-run timeline."
                 }
+                refreshLocalPairingCode()
+            }
+            .onChange(of: selectedDeviceID) { _, _ in
+                refreshLocalPairingCode()
             }
         }
     }
@@ -186,6 +203,34 @@ struct TaskComposerView: View {
         }
     }
 
+    @ViewBuilder
+    private var localPairingCard: some View {
+        if selectedLocalCompanion != nil {
+            ComposerCard(icon: "lock.badge.clock", title: "Local Pairing", tint: .green) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Enter the 6-digit code shown in the Mac companion window. The code is remembered for this Mac after a successful local task.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    TextField("000000", text: $localPairingCode)
+                        .font(.system(size: 24, weight: .bold, design: .monospaced))
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .multilineTextAlignment(.center)
+                        .padding(14)
+                        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .onChange(of: localPairingCode) { _, newValue in
+                            let normalized = CodexLocalNetwork.normalizedPairingCode(newValue)
+                            if normalized != newValue {
+                                localPairingCode = normalized
+                            }
+                        }
+                }
+            }
+        }
+    }
+
     private var promptCard: some View {
         ComposerCard(icon: "text.bubble", title: "Prompt", tint: .primary) {
             ZStack(alignment: .topLeading) {
@@ -240,7 +285,7 @@ struct TaskComposerView: View {
     private var sendBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(macDevices.isEmpty ? "Waiting for Mac" : selectedLocalCompanion == nil ? "Ready to relay" : "Ready over LAN")
+                Text(sendStatusTitle)
                     .font(.footnote.weight(.bold))
                 Text(macDevices.isEmpty ? "Open the Mac companion first." : "\(trimmedPrompt.count) characters")
                     .font(.caption)
@@ -269,6 +314,19 @@ struct TaskComposerView: View {
         .background(.ultraThinMaterial)
     }
 
+    private var sendStatusTitle: String {
+        if macDevices.isEmpty {
+            return "Waiting for Mac"
+        }
+        if requiresLocalPairing && normalizedLocalPairingCode.count < CodexLocalNetwork.pairingCodeLength {
+            return "Pairing code needed"
+        }
+        if selectedLocalCompanion != nil {
+            return "Ready over LAN"
+        }
+        return "Ready to relay"
+    }
+
     private func submit() {
         guard let targetDeviceID = selectedDeviceID ?? macDevices.first?.id else { return }
         isSubmitting = true
@@ -290,14 +348,21 @@ struct TaskComposerView: View {
                 _ = try await CodexLocalTaskClient().submit(
                     prompt: trimmedPrompt,
                     workspaceAlias: normalizedWorkspace,
+                    pairingCode: normalizedLocalPairingCode,
                     to: localCompanion
                 ) { snapshot in
                     store.applyLocalNetworkSnapshot(snapshot)
                 }
+                CodexLocalPairingStore.setCode(normalizedLocalPairingCode, for: localCompanion.id)
                 return
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 store.recordLocalNetworkError("Local relay failed: \(message)")
+                if message.localizedCaseInsensitiveContains("pairing") {
+                    CodexLocalPairingStore.clearCode(for: localCompanion.id)
+                    localPairingCode = ""
+                    throw error
+                }
                 guard store.devices.contains(where: { $0.id == targetDeviceID }) else {
                     throw error
                 }
@@ -309,6 +374,14 @@ struct TaskComposerView: View {
             targetDeviceID: targetDeviceID,
             workspaceAlias: normalizedWorkspace
         )
+    }
+
+    private func refreshLocalPairingCode() {
+        guard let selectedLocalCompanion else {
+            localPairingCode = ""
+            return
+        }
+        localPairingCode = CodexLocalPairingStore.code(for: selectedLocalCompanion.id)
     }
 }
 
