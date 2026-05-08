@@ -1,8 +1,10 @@
 import Foundation
+import CryptoKit
 @preconcurrency import Network
+import Security
 
 enum CodexLocalNetwork {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
     static let serviceType = "_codexmobile._tcp"
     static let servicePrefix = "Codex-"
     static let pairingCodeLength = 6
@@ -28,6 +30,8 @@ enum CodexLocalNetwork {
 
 enum CodexLocalPairingStore {
     private static let prefix = "CodexLocalPairing.code."
+    private static let trustedPrefix = "CodexLocalPairing.trustedKey."
+    private static let keychainService = "com.phil.CodexMobile.localPairing.privateKey"
 
     static func code(for deviceID: String) -> String {
         UserDefaults.standard.string(forKey: prefix + deviceID) ?? ""
@@ -41,6 +45,97 @@ enum CodexLocalPairingStore {
 
     static func clearCode(for deviceID: String) {
         UserDefaults.standard.removeObject(forKey: prefix + deviceID)
+    }
+
+    static func isTrustedKeyRegistered(for deviceID: String) -> Bool {
+        UserDefaults.standard.bool(forKey: trustedPrefix + deviceID)
+    }
+
+    static func markTrustedKeyRegistered(for deviceID: String) {
+        UserDefaults.standard.set(true, forKey: trustedPrefix + deviceID)
+        clearCode(for: deviceID)
+    }
+
+    static func resetTrust(for deviceID: String) {
+        UserDefaults.standard.removeObject(forKey: trustedPrefix + deviceID)
+        clearCode(for: deviceID)
+        deletePrivateKey(for: deviceID)
+    }
+
+    static func proof(for request: CodexLocalTaskRequest, companionID: String) throws -> CodexLocalPairingProof {
+        let privateKey = try privateKey(for: companionID)
+        let signature = try privateKey.signature(for: request.signingPayloadData())
+        return CodexLocalPairingProof(
+            publicKey: privateKey.publicKey.rawRepresentation.base64EncodedString(),
+            signature: signature.derRepresentation.base64EncodedString()
+        )
+    }
+
+    private static func privateKey(for deviceID: String) throws -> P256.Signing.PrivateKey {
+        if let data = try loadPrivateKeyData(for: deviceID) {
+            return try P256.Signing.PrivateKey(rawRepresentation: data)
+        }
+
+        let privateKey = P256.Signing.PrivateKey()
+        try savePrivateKeyData(privateKey.rawRepresentation, for: deviceID)
+        return privateKey
+    }
+
+    private static func loadPrivateKeyData(for deviceID: String) throws -> Data? {
+        var query = keychainQuery(for: deviceID)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            throw CodexLocalNetworkError.keyStoreUnavailable("Could not load the local pairing key.")
+        }
+        return item as? Data
+    }
+
+    private static func savePrivateKeyData(_ data: Data, for deviceID: String) throws {
+        deletePrivateKey(for: deviceID)
+
+        var item = keychainQuery(for: deviceID)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw CodexLocalNetworkError.keyStoreUnavailable("Could not save the local pairing key.")
+        }
+    }
+
+    private static func deletePrivateKey(for deviceID: String) {
+        SecItemDelete(keychainQuery(for: deviceID) as CFDictionary)
+    }
+
+    private static func keychainQuery(for deviceID: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: deviceID
+        ]
+    }
+}
+
+enum CodexLocalPairedControllerStore {
+    private static let publicKeyPrefix = "CodexLocalPairing.controllerPublicKey."
+
+    static func publicKey(for controllerID: String) -> String? {
+        UserDefaults.standard.string(forKey: publicKeyPrefix + controllerID)
+    }
+
+    static func setPublicKey(_ publicKey: String, for controllerID: String) {
+        UserDefaults.standard.set(publicKey, forKey: publicKeyPrefix + controllerID)
+    }
+
+    static func clearPublicKey(for controllerID: String) {
+        UserDefaults.standard.removeObject(forKey: publicKeyPrefix + controllerID)
     }
 }
 
@@ -56,7 +151,7 @@ struct CodexLocalCompanion: Identifiable, Hashable {
             name: name,
             role: .macCompanion,
             lastSeenAt: discoveredAt,
-            capabilities: DeviceIdentity.capabilities(for: .macCompanion) + ["task.relay.local"]
+            capabilities: DeviceIdentity.capabilities(for: .macCompanion) + ["task.relay.local", "task.relay.local.signed"]
         )
     }
 
@@ -69,15 +164,47 @@ struct CodexLocalCompanion: Identifiable, Hashable {
     }
 }
 
+struct CodexLocalPairingProof: Codable, Hashable, Sendable {
+    var publicKey: String
+    var signature: String
+}
+
 struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var requestID: String
     var sourceDeviceID: String
     var sourceDeviceName: String
     var pairingCode: String
+    var pairingProof: CodexLocalPairingProof?
     var workspaceAlias: String
     var prompt: String
     var requestedAt: Date
+
+    func signingPayloadData() throws -> Data {
+        let payload = CodexLocalSigningPayload(
+            schemaVersion: schemaVersion,
+            requestID: requestID,
+            sourceDeviceID: sourceDeviceID,
+            sourceDeviceName: sourceDeviceName,
+            pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            workspaceAlias: workspaceAlias,
+            prompt: prompt,
+            requestedAtSeconds: Int64(requestedAt.timeIntervalSince1970)
+        )
+        return try JSONEncoder.codexLocalSigningPayload.encode(payload)
+    }
+
+    func hasValidPairingProof() -> Bool {
+        guard let pairingProof,
+              let publicKeyData = Data(base64Encoded: pairingProof.publicKey),
+              let signatureData = Data(base64Encoded: pairingProof.signature),
+              let publicKey = try? P256.Signing.PublicKey(rawRepresentation: publicKeyData),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData),
+              let payloadData = try? signingPayloadData() else {
+            return false
+        }
+        return publicKey.isValidSignature(signature, for: payloadData)
+    }
 }
 
 struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
@@ -88,6 +215,17 @@ struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
     var events: [CodexTaskEvent]
     var isFinal: Bool
     var summary: String
+}
+
+private struct CodexLocalSigningPayload: Codable {
+    var schemaVersion: Int
+    var requestID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var pairingCode: String
+    var workspaceAlias: String
+    var prompt: String
+    var requestedAtSeconds: Int64
 }
 
 struct CodexLocalNetworkEnvelope: Codable, Sendable {
@@ -108,6 +246,7 @@ enum CodexLocalNetworkError: Error, LocalizedError {
     case invalidRequest
     case connectionClosed
     case listenerUnavailable(String)
+    case keyStoreUnavailable(String)
     case remoteError(String)
 
     var errorDescription: String? {
@@ -120,6 +259,8 @@ enum CodexLocalNetworkError: Error, LocalizedError {
             "The local relay connection closed before the task finished."
         case .listenerUnavailable(let message):
             "Local network listener is unavailable: \(message)"
+        case .keyStoreUnavailable(let message):
+            message
         case .remoteError(let message):
             message
         }
@@ -229,16 +370,20 @@ struct CodexLocalTaskClient {
         connection.start(queue: .global(qos: .userInitiated))
         try await connection.waitUntilReady()
 
-        let request = CodexLocalTaskRequest(
+        let requestedAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        var request = CodexLocalTaskRequest(
             schemaVersion: CodexLocalNetwork.schemaVersion,
             requestID: UUID().uuidString,
             sourceDeviceID: DeviceIdentity.id,
             sourceDeviceName: await DeviceIdentity.displayName,
             pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            pairingProof: nil,
             workspaceAlias: workspaceAlias.isEmpty ? "default" : workspaceAlias,
             prompt: prompt,
-            requestedAt: Date()
+            requestedAt: requestedAt
         )
+        request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
+
         try await connection.sendEnvelope(
             CodexLocalNetworkEnvelope(kind: .createTask, request: request, snapshot: nil, errorMessage: nil)
         )
@@ -486,6 +631,14 @@ private final class CodexLocalVoidContinuationBox: @unchecked Sendable {
         lock.unlock()
 
         continuation.resume(throwing: error)
+    }
+}
+
+private extension JSONEncoder {
+    static var codexLocalSigningPayload: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
     }
 }
 

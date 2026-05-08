@@ -295,7 +295,7 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Local Network Relay", systemImage: "bolt.horizontal.icloud.fill")
                         .font(.headline)
-                    Text("Advertises this Mac on the local network so nearby iPhone and iPad devices can send dry-run tasks without waiting for CloudKit.")
+                    Text("Advertises this Mac on the local network so nearby iPhone and iPad devices can send signed dry-run tasks without waiting for CloudKit.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -321,7 +321,7 @@ struct CompanionRootView: View {
 
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Pairing code")
+                    Text("One-time pairing code")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(localPairingCode)
@@ -345,7 +345,7 @@ struct CompanionRootView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("Local dry-run tasks require this code. Codex CLI over LAN remains disabled until signed device-key pairing is added; CloudKit approval stays the path for real executor access.")
+            Text("The code pairs a nearby iPhone or iPad once. After pairing, LAN dry-run requests must be signed by that device key. Codex CLI over LAN remains disabled; CloudKit approval stays the path for real executor access.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -652,7 +652,7 @@ struct CompanionRootView: View {
             return CompanionPreflightCheck(
                 id: "local-network",
                 title: "Local relay",
-                detail: localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType); pairing code required.",
+                detail: localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType); signed pairing enabled.",
                 state: .success
             )
         }
@@ -1317,13 +1317,11 @@ struct CompanionRootView: View {
         _ request: CodexLocalTaskRequest,
         emit: @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
     ) async throws {
-        guard CodexLocalNetwork.normalizedPairingCode(request.pairingCode) == localPairingCode else {
-            throw CodexLocalNetworkError.remoteError("Local pairing code did not match. Enter the current code shown on the Mac companion.")
-        }
-
         guard executorConfiguration.executionMode == .dryRun else {
             throw CodexLocalNetworkError.remoteError("Local network relay currently supports Dry Run only. Use CloudKit approval for Codex CLI tasks.")
         }
+
+        let didPairController = try validateLocalPairing(for: request)
 
         let now = Date()
         var task = CodexTask(
@@ -1367,7 +1365,10 @@ struct CompanionRootView: View {
             }
         }
 
-        appendEvent(kind: .status, message: "Task accepted over local network.")
+        appendEvent(
+            kind: .status,
+            message: didPairController ? "Controller key paired and task accepted over local network." : "Task accepted over signed local network."
+        )
         await publish(isFinal: false, summary: "Queued over LAN")
 
         try await Task.sleep(for: .milliseconds(250))
@@ -1386,6 +1387,37 @@ struct CompanionRootView: View {
         task.updatedAt = Date()
         appendEvent(kind: .status, message: "Status changed to Done.")
         await publish(isFinal: true, summary: "Done")
+    }
+
+    private func validateLocalPairing(for request: CodexLocalTaskRequest) throws -> Bool {
+        guard request.hasValidPairingProof(), let pairingProof = request.pairingProof else {
+            throw CodexLocalNetworkError.remoteError("Local request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code.")
+        }
+
+        let storedPublicKey = CodexLocalPairedControllerStore.publicKey(for: request.sourceDeviceID)
+        let normalizedPairingCode = CodexLocalNetwork.normalizedPairingCode(request.pairingCode)
+        let hasCurrentPairingCode = normalizedPairingCode.count == CodexLocalNetwork.pairingCodeLength
+            && normalizedPairingCode == localPairingCode
+
+        if let storedPublicKey {
+            guard storedPublicKey == pairingProof.publicKey else {
+                guard hasCurrentPairingCode else {
+                    throw CodexLocalNetworkError.remoteError("Local device key changed. Enter the current Mac pairing code to pair again.")
+                }
+                CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
+                localPairingCode = CodexLocalNetwork.makePairingCode()
+                return true
+            }
+            return false
+        }
+
+        guard hasCurrentPairingCode else {
+            throw CodexLocalNetworkError.remoteError("Local pairing code did not match. Enter the current code shown on the Mac companion.")
+        }
+
+        CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
+        localPairingCode = CodexLocalNetwork.makePairingCode()
+        return true
     }
 }
 

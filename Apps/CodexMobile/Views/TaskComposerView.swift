@@ -9,6 +9,7 @@ struct TaskComposerView: View {
     @State private var workspaceAlias: String
     @State private var selectedDeviceID: String?
     @State private var localPairingCode = ""
+    @State private var isLocalDeviceKeyRegistered = false
     @State private var isSubmitting = false
     @FocusState private var isPromptFocused: Bool
 
@@ -62,7 +63,7 @@ struct TaskComposerView: View {
     }
 
     private var requiresLocalPairing: Bool {
-        selectedLocalCompanion != nil
+        selectedLocalCompanion != nil && !isLocalDeviceKeyRegistered
     }
 
     private var canSend: Bool {
@@ -183,7 +184,7 @@ struct TaskComposerView: View {
                     .buttonStyle(.plain)
 
                     if selectedLocalCompanion != nil {
-                        Label("Local network available. This task will try LAN before CloudKit.", systemImage: "bolt.horizontal.icloud.fill")
+                        Label("Local network available. Signed LAN will be tried before CloudKit.", systemImage: "bolt.horizontal.icloud.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                     }
@@ -205,27 +206,50 @@ struct TaskComposerView: View {
 
     @ViewBuilder
     private var localPairingCard: some View {
-        if selectedLocalCompanion != nil {
-            ComposerCard(icon: "lock.badge.clock", title: "Local Pairing", tint: .green) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Enter the 6-digit code shown in the Mac companion window. The code is remembered for this Mac after a successful local task.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        if let selectedLocalCompanion {
+            ComposerCard(icon: isLocalDeviceKeyRegistered ? "checkmark.shield.fill" : "lock.badge.clock", title: "Local Pairing", tint: .green) {
+                if isLocalDeviceKeyRegistered {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Paired with this Mac", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.green)
 
-                    TextField("000000", text: $localPairingCode)
-                        .font(.system(size: 24, weight: .bold, design: .monospaced))
-                        .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        .multilineTextAlignment(.center)
-                        .padding(14)
-                        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .onChange(of: localPairingCode) { _, newValue in
-                            let normalized = CodexLocalNetwork.normalizedPairingCode(newValue)
-                            if normalized != newValue {
-                                localPairingCode = normalized
-                            }
+                        Text("LAN dry-run requests will be signed by this device key.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button(role: .destructive) {
+                            CodexLocalPairingStore.resetTrust(for: selectedLocalCompanion.id)
+                            localPairingCode = ""
+                            isLocalDeviceKeyRegistered = false
+                        } label: {
+                            Label("Reset Pairing", systemImage: "arrow.counterclockwise")
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Enter the 6-digit code shown in the Mac companion window. After the first successful LAN task, this device uses a signed local key instead.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        TextField("000000", text: $localPairingCode)
+                            .font(.system(size: 24, weight: .bold, design: .monospaced))
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            .multilineTextAlignment(.center)
+                            .padding(14)
+                            .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .onChange(of: localPairingCode) { _, newValue in
+                                let normalized = CodexLocalNetwork.normalizedPairingCode(newValue)
+                                if normalized != newValue {
+                                    localPairingCode = normalized
+                                }
+                            }
+                    }
                 }
             }
         }
@@ -322,7 +346,7 @@ struct TaskComposerView: View {
             return "Pairing code needed"
         }
         if selectedLocalCompanion != nil {
-            return "Ready over LAN"
+            return "Signed LAN ready"
         }
         return "Ready to relay"
     }
@@ -348,19 +372,24 @@ struct TaskComposerView: View {
                 _ = try await CodexLocalTaskClient().submit(
                     prompt: trimmedPrompt,
                     workspaceAlias: normalizedWorkspace,
-                    pairingCode: normalizedLocalPairingCode,
+                    pairingCode: requiresLocalPairing ? normalizedLocalPairingCode : "",
                     to: localCompanion
                 ) { snapshot in
                     store.applyLocalNetworkSnapshot(snapshot)
                 }
-                CodexLocalPairingStore.setCode(normalizedLocalPairingCode, for: localCompanion.id)
+                CodexLocalPairingStore.markTrustedKeyRegistered(for: localCompanion.id)
+                localPairingCode = ""
+                isLocalDeviceKeyRegistered = true
                 return
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 store.recordLocalNetworkError("Local relay failed: \(message)")
-                if message.localizedCaseInsensitiveContains("pairing") {
-                    CodexLocalPairingStore.clearCode(for: localCompanion.id)
+                if message.localizedCaseInsensitiveContains("pairing")
+                    || message.localizedCaseInsensitiveContains("device key")
+                    || message.localizedCaseInsensitiveContains("signature") {
+                    CodexLocalPairingStore.resetTrust(for: localCompanion.id)
                     localPairingCode = ""
+                    isLocalDeviceKeyRegistered = false
                     throw error
                 }
                 guard store.devices.contains(where: { $0.id == targetDeviceID }) else {
@@ -379,8 +408,10 @@ struct TaskComposerView: View {
     private func refreshLocalPairingCode() {
         guard let selectedLocalCompanion else {
             localPairingCode = ""
+            isLocalDeviceKeyRegistered = false
             return
         }
+        isLocalDeviceKeyRegistered = CodexLocalPairingStore.isTrustedKeyRegistered(for: selectedLocalCompanion.id)
         localPairingCode = CodexLocalPairingStore.code(for: selectedLocalCompanion.id)
     }
 }
