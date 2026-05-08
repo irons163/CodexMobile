@@ -16,6 +16,10 @@ struct TaskDetailView: View {
     @State private var isShowingCancelConfirmation = false
     @State private var expandedEventIDs: Set<CodexTaskEvent.ID> = []
 
+    private var relayRoute: TaskRelayRoute {
+        TaskRelayRoute(approval: approval, events: events)
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
@@ -70,11 +74,12 @@ struct TaskDetailView: View {
             }
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("CloudKit relay task")
+                Text(relayRoute.title)
                     .font(.system(size: 32, weight: .black, design: .rounded))
                     .lineLimit(2)
 
                 HStack(spacing: 8) {
+                    MetaPill(icon: relayRoute.icon, text: relayRoute.pillText)
                     MetaPill(icon: "folder", text: task.workspaceAlias)
                     MetaPill(icon: "desktopcomputer", text: task.targetDeviceID)
                 }
@@ -87,7 +92,7 @@ struct TaskDetailView: View {
                     .strokeBorder(MobileTheme.hairline(colorScheme))
             }
             .overlay(alignment: .topTrailing) {
-                Image(systemName: "sparkles")
+                Image(systemName: relayRoute.heroIcon)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.blue.opacity(colorScheme == .dark ? 0.36 : 0.26))
                     .padding(18)
@@ -250,9 +255,90 @@ struct TaskDetailView: View {
 
     private var cancelConfirmationMessage: String {
         if task.status == .running {
-            return "This asks the Mac helper to stop Codex and marks the task cancelled."
+            return relayRoute.runningCancelMessage
         }
         return "This marks the task cancelled before the Mac starts executor access."
+    }
+}
+
+private enum TaskRelayRoute {
+    case localCodexCLI
+    case localDryRun
+    case cloudKit
+
+    init(approval: CodexApproval?, events: [CodexTaskEvent]) {
+        let eventText = events
+            .map(\.message)
+            .joined(separator: " ")
+            .lowercased()
+
+        if eventText.contains("local codex cli")
+            || eventText.contains("codex cli over lan") {
+            self = .localCodexCLI
+        } else if eventText.contains("local network")
+            || eventText.contains("signed lan")
+            || eventText.contains("over lan") {
+            self = .localDryRun
+        } else if approval?.executionMode == .codexCLI,
+                  approval?.status == .approved,
+                  eventText.contains("mobile controller approved local") {
+            self = .localCodexCLI
+        } else {
+            self = .cloudKit
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .localCodexCLI:
+            "LAN Codex CLI task"
+        case .localDryRun:
+            "LAN dry-run task"
+        case .cloudKit:
+            "CloudKit relay task"
+        }
+    }
+
+    var pillText: String {
+        switch self {
+        case .localCodexCLI:
+            "Signed LAN CLI"
+        case .localDryRun:
+            "Signed LAN"
+        case .cloudKit:
+            "CloudKit"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .localCodexCLI:
+            "terminal"
+        case .localDryRun:
+            "bolt.horizontal.icloud.fill"
+        case .cloudKit:
+            "icloud"
+        }
+    }
+
+    var heroIcon: String {
+        switch self {
+        case .localCodexCLI:
+            "terminal.fill"
+        case .localDryRun:
+            "bolt.horizontal.icloud.fill"
+        case .cloudKit:
+            "sparkles"
+        }
+    }
+
+    var runningCancelMessage: String {
+        switch self {
+        case .localCodexCLI, .localDryRun:
+            "This sends a signed LAN cancellation to the Mac, then falls back to CloudKit if needed."
+        case .cloudKit:
+            "This asks the Mac helper to stop Codex and marks the task cancelled."
+        }
     }
 }
 

@@ -25,7 +25,7 @@
 		<string>_codexmobile._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Codex Mobile uses the local network to find your Mac companion and send nearby dry-run tasks without waiting for iCloud.</string>
+	<string>Codex Mobile uses the local network to find your Mac companion and send signed nearby relay tasks without waiting for iCloud.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

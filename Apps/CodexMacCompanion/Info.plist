@@ -25,7 +25,7 @@
 		<string>_codexmobile._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Codex Mac Companion advertises a local relay so nearby controllers can send dry-run tasks without waiting for iCloud.</string>
+	<string>Codex Mac Companion advertises a local relay so nearby paired controllers can send signed tasks without waiting for iCloud.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
