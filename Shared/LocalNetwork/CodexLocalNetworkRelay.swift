@@ -277,6 +277,7 @@ struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
     var companionDevice: CodexDevice
     var task: CodexTask
     var events: [CodexTaskEvent]
+    var approval: CodexApproval?
     var isFinal: Bool
     var summary: String
 }

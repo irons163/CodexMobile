@@ -769,6 +769,9 @@ final class CodexCloudStore {
     func applyLocalNetworkSnapshot(_ snapshot: CodexLocalTaskSnapshot) {
         upsertLocalDevice(snapshot.companionDevice)
         upsertLocalTask(snapshot.task)
+        if let approval = snapshot.approval {
+            upsertLocalApproval(approval)
+        }
         mergeLocalEvents(snapshot.events)
         lastErrorMessage = nil
         recordSyncSuccess(operation: "Local relay", includeHistory: false)
@@ -784,13 +787,17 @@ final class CodexCloudStore {
         do {
             try await saveMirroredDevice(snapshot.companionDevice)
             try await saveMirroredTask(snapshot.task)
+            if let approval = snapshot.approval {
+                try await saveMirroredApproval(approval)
+            }
             for event in snapshot.events {
                 try await saveMirroredEvent(event)
             }
             try await updateRelayIndex(
                 deviceIDs: [snapshot.companionDevice.id],
                 taskIDs: [snapshot.task.id],
-                eventIDs: snapshot.events.map(\.id)
+                eventIDs: snapshot.events.map(\.id),
+                approvalIDs: snapshot.approval.map { [$0.id] } ?? []
             )
             lastErrorMessage = nil
             recordSyncSuccess(operation: "Local relay mirror", includeHistory: false)
@@ -1360,6 +1367,25 @@ final class CodexCloudStore {
         }
         applyEvent(record)
         _ = try await saveRecordHandlingServerChange(record, applying: applyEvent)
+    }
+
+    private func saveMirroredApproval(_ approval: CodexApproval) async throws {
+        let recordID = CKRecord.ID(recordName: approval.id, zoneID: CloudSchema.zoneID)
+        let record = try await recordForMirror(recordType: CloudSchema.RecordType.approval, recordID: recordID)
+        let applyApproval: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.taskID] = approval.taskID as CKRecordValue
+            record[CloudSchema.Field.command] = approval.command as CKRecordValue
+            record[CloudSchema.Field.riskLevel] = approval.riskLevel as CKRecordValue
+            record[CloudSchema.Field.status] = approval.status.rawValue as CKRecordValue
+            record[CloudSchema.Field.executionMode] = approval.executionMode.rawValue as CKRecordValue
+            record[CloudSchema.Field.codexPath] = approval.codexPath as CKRecordValue
+            record[CloudSchema.Field.workspaceRoot] = approval.workspaceRoot as CKRecordValue
+            record[CloudSchema.Field.sandboxMode] = approval.sandboxMode.rawValue as CKRecordValue
+            record[CloudSchema.Field.createdAt] = approval.createdAt as CKRecordValue
+            record[CloudSchema.Field.updatedAt] = approval.updatedAt as CKRecordValue
+        }
+        applyApproval(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyApproval)
     }
 
     private func recordForMirror(recordType: String, recordID: CKRecord.ID) async throws -> CKRecord {

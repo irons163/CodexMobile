@@ -1400,6 +1400,7 @@ struct CompanionRootView: View {
                 companionDevice: store.currentDevice,
                 task: task,
                 events: events,
+                approval: nil,
                 isFinal: isFinal,
                 summary: summary
             )
