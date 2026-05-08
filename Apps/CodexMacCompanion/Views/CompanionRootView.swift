@@ -61,7 +61,7 @@ struct CompanionRootView: View {
         case .dryRun:
             "Advertises this Mac on the local network so nearby iPhone and iPad devices can send signed dry-run tasks without waiting for CloudKit."
         case .codexCLI:
-            "Advertises pairing status on the local network. Codex CLI execution still uses CloudKit approval."
+            "Advertises this Mac on the local network so paired iPhone and iPad devices can approve one Codex CLI task before sending it over signed LAN."
         }
     }
 
@@ -161,7 +161,10 @@ struct CompanionRootView: View {
         }
         .onChange(of: codexPath) { _, _ in writeBackgroundAgentConfiguration() }
         .onChange(of: workspaceRoot) { _, _ in writeBackgroundAgentConfiguration() }
-        .onChange(of: sandboxModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
+        .onChange(of: sandboxModeRaw) { _, _ in
+            writeBackgroundAgentConfiguration()
+            restartLocalRelay()
+        }
         .confirmationDialog(
             pendingHelperAction?.title ?? "Helper",
             isPresented: helperConfirmationPresented,
@@ -381,7 +384,7 @@ struct CompanionRootView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("The code pairs a nearby iPhone or iPad once. After pairing, LAN dry-run requests must be signed by that device key. Codex CLI over LAN remains disabled; CloudKit approval stays the path for real executor access.")
+            Text("The code pairs a nearby iPhone or iPad once. After pairing, LAN requests must be signed by that device key. Codex CLI over LAN still requires explicit mobile approval for each task.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -530,7 +533,11 @@ struct CompanionRootView: View {
     }
 
     private func startLocalRelayIfNeeded() {
-        localServer.start(deviceID: store.currentDeviceID, executionMode: executorConfiguration.executionMode) { request, emit in
+        localServer.start(
+            deviceID: store.currentDeviceID,
+            executionMode: executorConfiguration.executionMode,
+            sandboxMode: executorConfiguration.sandboxMode
+        ) { request, emit in
             try await runLocalNetworkTask(request, emit: emit)
         }
     }
@@ -1362,13 +1369,10 @@ struct CompanionRootView: View {
         _ request: CodexLocalTaskRequest,
         emit: @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
     ) async throws {
-        guard executorConfiguration.executionMode == .dryRun else {
-            throw CodexLocalNetworkError.remoteError("Local network relay currently supports Dry Run only. Use CloudKit approval for Codex CLI tasks.")
-        }
-
         let didPairController = try validateLocalPairing(for: request)
 
         let now = Date()
+        let configuration = executorConfiguration
         var task = CodexTask(
             id: request.requestID,
             targetDeviceID: store.currentDeviceID,
@@ -1379,6 +1383,7 @@ struct CompanionRootView: View {
             updatedAt: now
         )
         var events: [CodexTaskEvent] = []
+        var approval: CodexApproval?
 
         func appendEvent(kind: TaskEventKind, message: String) {
             events.append(
@@ -1400,7 +1405,7 @@ struct CompanionRootView: View {
                 companionDevice: store.currentDevice,
                 task: task,
                 events: events,
-                approval: nil,
+                approval: approval,
                 isFinal: isFinal,
                 summary: summary
             )
@@ -1411,28 +1416,86 @@ struct CompanionRootView: View {
             }
         }
 
-        appendEvent(
-            kind: .status,
-            message: didPairController ? "Controller key paired and task accepted over local network." : "Task accepted over signed local network."
-        )
-        await publish(isFinal: false, summary: "Queued over LAN")
+        switch configuration.executionMode {
+        case .dryRun:
+            appendEvent(
+                kind: .status,
+                message: didPairController ? "Controller key paired and task accepted over local network." : "Task accepted over signed local network."
+            )
+            await publish(isFinal: false, summary: "Queued over LAN")
 
-        try await Task.sleep(for: .milliseconds(250))
-        task.status = .running
-        task.updatedAt = Date()
-        appendEvent(kind: .status, message: "Status changed to Running.")
-        await publish(isFinal: false, summary: "Running dry-run locally")
+            try await Task.sleep(for: .milliseconds(250))
+            task.status = .running
+            task.updatedAt = Date()
+            appendEvent(kind: .status, message: "Status changed to Running.")
+            await publish(isFinal: false, summary: "Running dry-run locally")
 
-        let executor = DryRunCodexExecutor()
-        try await executor.run(task: task, shouldCancel: { false }) { message in
-            appendEvent(kind: .log, message: message)
-            await publish(isFinal: false, summary: message)
+            let executor = DryRunCodexExecutor()
+            try await executor.run(task: task, shouldCancel: { false }) { message in
+                appendEvent(kind: .log, message: message)
+                await publish(isFinal: false, summary: message)
+            }
+
+            task.status = .done
+            task.updatedAt = Date()
+            appendEvent(kind: .status, message: "Status changed to Done.")
+            await publish(isFinal: true, summary: "Done")
+        case .codexCLI:
+            try configuration.validateForApproval()
+            guard let localApproval = request.localApproval,
+                  localApproval.status == .approved,
+                  localApproval.executionMode == .codexCLI else {
+                throw CodexLocalNetworkError.remoteError("Local Codex CLI requires explicit mobile approval for this signed LAN request.")
+            }
+            guard localApproval.sandboxMode == configuration.sandboxMode else {
+                throw CodexLocalNetworkError.remoteError("Local Codex CLI approval no longer matches the Mac sandbox setting. Review and send the task again.")
+            }
+
+            let command = "Run `codex exec` at \(configuration.normalizedCodexPath) in \(configuration.normalizedWorkspaceRoot) using \(configuration.sandboxMode.title) sandbox."
+            approval = CodexApproval(
+                id: "approval-\(request.requestID)",
+                taskID: task.id,
+                command: command,
+                riskLevel: configuration.sandboxMode == .readOnly ? "medium" : "high",
+                status: .approved,
+                executionMode: .codexCLI,
+                codexPath: configuration.normalizedCodexPath,
+                workspaceRoot: configuration.normalizedWorkspaceRoot,
+                sandboxMode: configuration.sandboxMode,
+                createdAt: localApproval.approvedAt,
+                updatedAt: Date()
+            )
+            appendEvent(
+                kind: .approvalRequest,
+                message: "Mobile controller approved local Codex CLI before executor access: \(command)"
+            )
+            appendEvent(
+                kind: .status,
+                message: didPairController ? "Controller key paired and local Codex CLI task accepted." : "Local Codex CLI task accepted over signed LAN."
+            )
+            task.status = .running
+            task.updatedAt = Date()
+            appendEvent(kind: .status, message: "Status changed to Running.")
+            await publish(isFinal: false, summary: "Running Codex CLI over LAN")
+
+            do {
+                let executor = CodexCLIExecutor()
+                try await executor.run(task: task, configuration: configuration) { message in
+                    appendEvent(kind: .log, message: message)
+                    await publish(isFinal: false, summary: message)
+                }
+
+                task.status = .done
+                task.updatedAt = Date()
+                appendEvent(kind: .status, message: "Status changed to Done.")
+                await publish(isFinal: true, summary: "Done")
+            } catch {
+                task.status = .failed
+                task.updatedAt = Date()
+                appendEvent(kind: .error, message: error.localizedDescription)
+                await publish(isFinal: true, summary: "Failed")
+            }
         }
-
-        task.status = .done
-        task.updatedAt = Date()
-        appendEvent(kind: .status, message: "Status changed to Done.")
-        await publish(isFinal: true, summary: "Done")
     }
 
     private func validateLocalPairing(for request: CodexLocalTaskRequest) throws -> Bool {

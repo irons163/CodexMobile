@@ -24,7 +24,7 @@ optional macOS LaunchAgent helper
 
 The Mac companion defaults to a dry-run executor behind an explicit mobile approval gate. A Codex CLI executor path is available from the companion UI, but keep dry-run selected until you intentionally register the helper and want the Mac to launch `codex exec`.
 
-When the controller and Mac companion are on the same local network, the iOS app also reads the Mac's Bonjour-advertised relay mode before choosing a route. If the Mac companion is in `Dry Run`, the LAN relay accepts dry-run tasks after the controller has paired with the Mac companion: the first local task uses the 6-digit code shown on the Mac, then later LAN requests are signed by the controller's device key. Task snapshots stream back immediately, and the Mac mirrors the result to CloudKit in the background. If the Mac companion is in `Codex CLI`, the iOS app skips the LAN dry-run path and uses the CloudKit approval route.
+When the controller and Mac companion are on the same local network, the iOS app also reads the Mac's Bonjour-advertised relay mode before choosing a route. If the Mac companion is in `Dry Run`, the LAN relay accepts dry-run tasks after the controller has paired with the Mac companion: the first local task uses the 6-digit code shown on the Mac, then later LAN requests are signed by the controller's device key. If the Mac companion is in `Codex CLI`, the iOS app can explicitly approve that one task before sending it over the signed LAN relay. Task snapshots stream back immediately, and the Mac mirrors the result to CloudKit in the background.
 
 ## Files
 
@@ -61,8 +61,8 @@ When the controller and Mac companion are on the same local network, the iOS app
 2. Run `CodexMobile` on an iPhone/iPad running iOS 17 or newer, or on a simulator signed into the same iCloud account.
 3. Keep both devices on the same Wi-Fi if you want the local relay fast path; otherwise CloudKit handles the relay.
 4. Tap `New Task`, select the Mac, and send a prompt.
-5. If the selected Mac is reachable over Bonjour and the companion advertises `Dry Run`, enter the 6-digit pairing code shown in the Mac companion window the first time you pair this controller. After that, LAN dry-run tasks are signed locally and run without waiting for CloudKit. If the Mac advertises `Codex CLI`, the iOS app uses the CloudKit approval relay instead.
-6. For CloudKit-routed Codex CLI tasks, the Mac companion polls every 30 seconds and changes the task to `Needs Approval`.
+5. If the selected Mac is reachable over Bonjour and the companion advertises `Dry Run`, enter the 6-digit pairing code shown in the Mac companion window the first time you pair this controller. After that, LAN dry-run tasks are signed locally and run without waiting for CloudKit.
+6. If the Mac advertises `Codex CLI`, review the local CLI card and approve the task before sending if you want it to run over LAN. Otherwise it uses the CloudKit approval relay.
 7. Open the task on iOS, approve or reject the Mac approval request, then watch the timeline update.
 
 ## End-to-end validation
@@ -71,6 +71,7 @@ Use this checklist before calling a build usable outside the development loop.
 
 - [ ] Dry Run relay: keep the Mac companion in `Dry Run`, send a task from iOS, approve it, and confirm the timeline reaches `Done` without shell access.
 - [ ] Local Dry Run relay: keep both devices on the same Wi-Fi, keep the Mac companion in `Dry Run`, enter the 6-digit pairing code on iOS for the first LAN task, send another task without re-entering the code, and confirm both timelines reach `Done` without waiting for CloudKit refresh.
+- [ ] Local Codex CLI relay: keep both devices on the same Wi-Fi, switch the Mac companion to `Codex CLI`, register the helper, approve local CLI in the iOS composer, and confirm helper log events stream back without waiting for CloudKit approval.
 - [ ] Codex CLI preflight: switch the Mac companion to `Codex CLI` and confirm the Preflight panel reports CloudKit, helper, Codex binary, workspace, and sandbox status clearly.
 - [ ] Codex CLI relay: register and approve the helper in System Settings if needed, approve a low-risk task from iOS, and confirm helper log events appear in the task timeline.
 - [ ] Running cancellation: start a Codex CLI task, cancel it from the iOS task detail screen while it is `Running`, and confirm the task stays `Cancelled` instead of flipping to `Done` or `Failed`.

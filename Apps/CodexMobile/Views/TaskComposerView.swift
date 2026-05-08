@@ -10,6 +10,7 @@ struct TaskComposerView: View {
     @State private var selectedDeviceID: String?
     @State private var localPairingCode = ""
     @State private var isLocalDeviceKeyRegistered = false
+    @State private var approvesLocalCodexCLI = false
     @State private var isSubmitting = false
     @FocusState private var isPromptFocused: Bool
 
@@ -59,6 +60,19 @@ struct TaskComposerView: View {
         return selectedLocalCompanion
     }
 
+    private var selectedLocalCodexCLICompanion: CodexLocalCompanion? {
+        guard let selectedLocalCompanion, selectedLocalCompanion.supportsLocalCLI else { return nil }
+        return selectedLocalCompanion
+    }
+
+    private var selectedSignedLocalCompanion: CodexLocalCompanion? {
+        guard let selectedLocalCompanion,
+              selectedLocalCompanion.supportsImmediateLocalTasks || selectedLocalCompanion.supportsLocalCLI else {
+            return nil
+        }
+        return selectedLocalCompanion
+    }
+
     private var trimmedPrompt: String {
         prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -68,7 +82,24 @@ struct TaskComposerView: View {
     }
 
     private var requiresLocalPairing: Bool {
-        selectedImmediateLocalCompanion != nil && !isLocalDeviceKeyRegistered
+        usesLocalRelay && !isLocalDeviceKeyRegistered
+    }
+
+    private var usesLocalRelay: Bool {
+        selectedImmediateLocalCompanion != nil || localCodexCLIApproval != nil
+    }
+
+    private var localCodexCLIApproval: CodexLocalTaskApproval? {
+        guard let selectedLocalCodexCLICompanion,
+              approvesLocalCodexCLI else {
+            return nil
+        }
+        return CodexLocalTaskApproval(
+            status: .approved,
+            executionMode: .codexCLI,
+            sandboxMode: selectedLocalCodexCLICompanion.sandboxMode ?? .readOnly,
+            approvedAt: Date()
+        )
     }
 
     private var canSend: Bool {
@@ -85,6 +116,7 @@ struct TaskComposerView: View {
                     composerHero
                     targetMacCard
                     localPairingCard
+                    localCodexCLIApprovalCard
                     workspaceCard
                     promptCard
                     safetyCard
@@ -112,6 +144,7 @@ struct TaskComposerView: View {
                 refreshLocalPairingCode()
             }
             .onChange(of: selectedDeviceID) { _, _ in
+                approvesLocalCodexCLI = false
                 refreshLocalPairingCode()
             }
         }
@@ -191,7 +224,9 @@ struct TaskComposerView: View {
                     if let selectedLocalCompanion {
                         Label(selectedLocalCompanion.localRelayStatusText, systemImage: "bolt.horizontal.icloud.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(selectedLocalCompanion.supportsImmediateLocalTasks ? .green : .orange)
+                            .foregroundStyle(
+                                selectedLocalCompanion.supportsImmediateLocalTasks || selectedLocalCompanion.supportsLocalCLI ? .green : .orange
+                            )
                     }
                 }
             }
@@ -211,7 +246,7 @@ struct TaskComposerView: View {
 
     @ViewBuilder
     private var localPairingCard: some View {
-        if let selectedLocalCompanion = selectedImmediateLocalCompanion {
+        if let selectedLocalCompanion = selectedSignedLocalCompanion {
             ComposerCard(icon: isLocalDeviceKeyRegistered ? "checkmark.shield.fill" : "lock.badge.clock", title: "Local Pairing", tint: .green) {
                 if isLocalDeviceKeyRegistered {
                     VStack(alignment: .leading, spacing: 10) {
@@ -219,7 +254,7 @@ struct TaskComposerView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.green)
 
-                        Text("LAN dry-run requests will be signed by this device key.")
+                        Text("LAN requests will be signed by this device key.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -255,6 +290,35 @@ struct TaskComposerView: View {
                                 }
                             }
                     }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localCodexCLIApprovalCard: some View {
+        if let selectedLocalCodexCLICompanion {
+            ComposerCard(icon: "terminal", title: "Local Codex CLI", tint: .orange) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle(isOn: $approvesLocalCodexCLI) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Approve local Codex CLI for this task")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Runs through the Mac helper over signed LAN instead of waiting for CloudKit approval.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+
+                    HStack(spacing: 8) {
+                        Label(selectedLocalCodexCLICompanion.sandboxMode?.title ?? "Mac sandbox", systemImage: "shield")
+                        if !isLocalDeviceKeyRegistered {
+                            Label("Pairing required", systemImage: "lock")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -350,6 +414,9 @@ struct TaskComposerView: View {
         if requiresLocalPairing && normalizedLocalPairingCode.count < CodexLocalNetwork.pairingCodeLength {
             return "Pairing code needed"
         }
+        if selectedLocalCodexCLICompanion != nil && approvesLocalCodexCLI {
+            return "Local CLI approval"
+        }
         if selectedImmediateLocalCompanion != nil {
             return "Signed LAN ready"
         }
@@ -375,13 +442,15 @@ struct TaskComposerView: View {
 
     private func submitTask(targetDeviceID: String) async throws {
         let normalizedWorkspace = workspaceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localApproval = localCodexCLIApproval
         if let localCompanion = localCompanions.first(where: { $0.id == targetDeviceID }),
-           localCompanion.supportsImmediateLocalTasks {
+           localCompanion.supportsImmediateLocalTasks || localApproval != nil {
             do {
                 _ = try await CodexLocalTaskClient().submit(
                     prompt: trimmedPrompt,
                     workspaceAlias: normalizedWorkspace,
                     pairingCode: requiresLocalPairing ? normalizedLocalPairingCode : "",
+                    localApproval: localApproval,
                     to: localCompanion
                 ) { snapshot in
                     store.applyLocalNetworkSnapshot(snapshot)
@@ -418,9 +487,10 @@ struct TaskComposerView: View {
         guard let selectedLocalCompanion else {
             localPairingCode = ""
             isLocalDeviceKeyRegistered = false
+            approvesLocalCodexCLI = false
             return
         }
-        isLocalDeviceKeyRegistered = selectedLocalCompanion.supportsImmediateLocalTasks
+        isLocalDeviceKeyRegistered = selectedSignedLocalCompanion != nil
             && CodexLocalPairingStore.isTrustedKeyRegistered(for: selectedLocalCompanion.id)
         localPairingCode = CodexLocalPairingStore.code(for: selectedLocalCompanion.id)
     }

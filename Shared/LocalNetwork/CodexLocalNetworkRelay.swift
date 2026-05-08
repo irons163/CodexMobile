@@ -10,6 +10,7 @@ enum CodexLocalNetwork {
     static let pairingCodeLength = 6
     private static let schemaTXTKey = "schema"
     private static let modeTXTKey = "mode"
+    private static let sandboxTXTKey = "sandbox"
     private static let signedTXTKey = "signed"
     private static let localCLIKey = "localCLI"
 
@@ -31,19 +32,31 @@ enum CodexLocalNetwork {
         String(code.filter(\.isNumber).prefix(pairingCodeLength))
     }
 
-    static func txtRecord(executionMode: CodexExecutionMode) -> NWTXTRecord {
+    static func txtRecord(executionMode: CodexExecutionMode, sandboxMode: CodexCLISandboxMode) -> NWTXTRecord {
         NWTXTRecord([
             schemaTXTKey: String(schemaVersion),
             modeTXTKey: executionMode.rawValue,
+            sandboxTXTKey: sandboxMode.rawValue,
             signedTXTKey: "1",
-            localCLIKey: "0"
+            localCLIKey: executionMode == .codexCLI ? "1" : "0"
         ])
     }
 
-    static func executionMode(from metadata: NWBrowser.Result.Metadata) -> CodexExecutionMode? {
+    static func serviceMetadata(from metadata: NWBrowser.Result.Metadata) -> CodexLocalServiceMetadata? {
         guard case .bonjour(let txtRecord) = metadata else { return nil }
-        return txtRecord.dictionary[modeTXTKey].flatMap(CodexExecutionMode.init(rawValue:))
+        let dictionary = txtRecord.dictionary
+        return CodexLocalServiceMetadata(
+            executionMode: dictionary[modeTXTKey].flatMap(CodexExecutionMode.init(rawValue:)),
+            sandboxMode: dictionary[sandboxTXTKey].flatMap(CodexCLISandboxMode.init(rawValue:)),
+            supportsLocalCLI: dictionary[localCLIKey] == "1"
+        )
     }
+}
+
+struct CodexLocalServiceMetadata: Hashable {
+    var executionMode: CodexExecutionMode?
+    var sandboxMode: CodexCLISandboxMode?
+    var supportsLocalCLI: Bool
 }
 
 enum CodexLocalPairingStore {
@@ -189,6 +202,8 @@ struct CodexLocalCompanion: Identifiable, Hashable {
     var endpoint: NWEndpoint
     var discoveredAt: Date
     var executionMode: CodexExecutionMode?
+    var sandboxMode: CodexCLISandboxMode?
+    var supportsLocalCLI: Bool
 
     var supportsImmediateLocalTasks: Bool {
         executionMode != .codexCLI
@@ -199,7 +214,7 @@ struct CodexLocalCompanion: Identifiable, Hashable {
         case .dryRun:
             "LAN dry-run ready. Signed requests run before CloudKit."
         case .codexCLI:
-            "Mac is in Codex CLI. Executor approval still uses CloudKit."
+            supportsLocalCLI ? "LAN Codex CLI ready. Signed mobile approval skips CloudKit." : "Mac is in Codex CLI. Executor approval still uses CloudKit."
         case nil:
             "Local network available. Signed LAN will be tried before CloudKit."
         }
@@ -209,6 +224,9 @@ struct CodexLocalCompanion: Identifiable, Hashable {
         var capabilities = DeviceIdentity.capabilities(for: .macCompanion) + ["task.relay.local", "task.relay.local.signed"]
         if supportsImmediateLocalTasks {
             capabilities.append("task.relay.local.dry-run")
+        }
+        if supportsLocalCLI {
+            capabilities.append("task.relay.local.codex-cli")
         }
         return CodexDevice(
             id: id,
@@ -233,6 +251,13 @@ struct CodexLocalPairingProof: Codable, Hashable, Sendable {
     var signature: String
 }
 
+struct CodexLocalTaskApproval: Codable, Hashable, Sendable {
+    var status: CodexApprovalStatus
+    var executionMode: CodexExecutionMode
+    var sandboxMode: CodexCLISandboxMode
+    var approvedAt: Date
+}
+
 struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var requestID: String
@@ -240,6 +265,7 @@ struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
     var sourceDeviceName: String
     var pairingCode: String
     var pairingProof: CodexLocalPairingProof?
+    var localApproval: CodexLocalTaskApproval?
     var workspaceAlias: String
     var prompt: String
     var requestedAt: Date
@@ -251,6 +277,10 @@ struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
             sourceDeviceID: sourceDeviceID,
             sourceDeviceName: sourceDeviceName,
             pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            localApprovalStatus: localApproval?.status.rawValue ?? "",
+            localApprovalExecutionMode: localApproval?.executionMode.rawValue ?? "",
+            localApprovalSandboxMode: localApproval?.sandboxMode.rawValue ?? "",
+            localApprovalApprovedAtSeconds: localApproval.map { Int64($0.approvedAt.timeIntervalSince1970) } ?? 0,
             workspaceAlias: workspaceAlias,
             prompt: prompt,
             requestedAtSeconds: Int64(requestedAt.timeIntervalSince1970)
@@ -288,6 +318,10 @@ private struct CodexLocalSigningPayload: Codable {
     var sourceDeviceID: String
     var sourceDeviceName: String
     var pairingCode: String
+    var localApprovalStatus: String
+    var localApprovalExecutionMode: String
+    var localApprovalSandboxMode: String
+    var localApprovalApprovedAtSeconds: Int64
     var workspaceAlias: String
     var prompt: String
     var requestedAtSeconds: Int64
@@ -405,13 +439,16 @@ final class CodexLocalCompanionBrowser {
                   let deviceID = CodexLocalNetwork.deviceID(fromServiceName: name) else {
                 return nil
             }
+            let serviceMetadata = CodexLocalNetwork.serviceMetadata(from: result.metadata)
 
             return CodexLocalCompanion(
                 id: deviceID,
                 name: "Local Mac \(deviceID.prefix(6))",
                 endpoint: result.endpoint,
                 discoveredAt: Date(),
-                executionMode: CodexLocalNetwork.executionMode(from: result.metadata)
+                executionMode: serviceMetadata?.executionMode,
+                sandboxMode: serviceMetadata?.sandboxMode,
+                supportsLocalCLI: serviceMetadata?.supportsLocalCLI ?? false
             )
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -428,6 +465,7 @@ struct CodexLocalTaskClient {
         prompt: String,
         workspaceAlias: String,
         pairingCode: String,
+        localApproval: CodexLocalTaskApproval? = nil,
         to companion: CodexLocalCompanion,
         onSnapshot: @escaping @MainActor (CodexLocalTaskSnapshot) -> Void
     ) async throws -> CodexLocalTaskSnapshot {
@@ -444,6 +482,7 @@ struct CodexLocalTaskClient {
             sourceDeviceName: await DeviceIdentity.displayName,
             pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
             pairingProof: nil,
+            localApproval: localApproval,
             workspaceAlias: workspaceAlias.isEmpty ? "default" : workspaceAlias,
             prompt: prompt,
             requestedAt: requestedAt
@@ -489,7 +528,12 @@ final class CodexLocalCompanionServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var taskHandler: TaskHandler?
 
-    func start(deviceID: String, executionMode: CodexExecutionMode, handler: @escaping TaskHandler) {
+    func start(
+        deviceID: String,
+        executionMode: CodexExecutionMode,
+        sandboxMode: CodexCLISandboxMode,
+        handler: @escaping TaskHandler
+    ) {
         guard listener == nil else { return }
         do {
             let parameters = NWParameters.tcp
@@ -498,7 +542,7 @@ final class CodexLocalCompanionServer {
             listener.service = NWListener.Service(
                 name: CodexLocalNetwork.serviceName(deviceID: deviceID),
                 type: CodexLocalNetwork.serviceType,
-                txtRecord: CodexLocalNetwork.txtRecord(executionMode: executionMode)
+                txtRecord: CodexLocalNetwork.txtRecord(executionMode: executionMode, sandboxMode: sandboxMode)
             )
             self.listener = listener
             self.taskHandler = handler
