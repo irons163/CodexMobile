@@ -102,6 +102,15 @@ enum CodexLocalPairingStore {
         )
     }
 
+    static func proof(for request: CodexLocalCancelRequest, companionID: String) throws -> CodexLocalPairingProof {
+        let privateKey = try privateKey(for: companionID)
+        let signature = try privateKey.signature(for: request.signingPayloadData())
+        return CodexLocalPairingProof(
+            publicKey: privateKey.publicKey.rawRepresentation.base64EncodedString(),
+            signature: signature.derRepresentation.base64EncodedString()
+        )
+    }
+
     private static func privateKey(for deviceID: String) throws -> P256.Signing.PrivateKey {
         if let data = try loadPrivateKeyData(for: deviceID) {
             return try P256.Signing.PrivateKey(rawRepresentation: data)
@@ -301,6 +310,38 @@ struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
     }
 }
 
+struct CodexLocalCancelRequest: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var taskID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var pairingProof: CodexLocalPairingProof?
+    var requestedAt: Date
+
+    func signingPayloadData() throws -> Data {
+        let payload = CodexLocalCancelSigningPayload(
+            schemaVersion: schemaVersion,
+            taskID: taskID,
+            sourceDeviceID: sourceDeviceID,
+            sourceDeviceName: sourceDeviceName,
+            requestedAtSeconds: Int64(requestedAt.timeIntervalSince1970)
+        )
+        return try JSONEncoder.codexLocalSigningPayload.encode(payload)
+    }
+
+    func hasValidPairingProof() -> Bool {
+        guard let pairingProof,
+              let publicKeyData = Data(base64Encoded: pairingProof.publicKey),
+              let signatureData = Data(base64Encoded: pairingProof.signature),
+              let publicKey = try? P256.Signing.PublicKey(rawRepresentation: publicKeyData),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData),
+              let payloadData = try? signingPayloadData() else {
+            return false
+        }
+        return publicKey.isValidSignature(signature, for: payloadData)
+    }
+}
+
 struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var requestID: String
@@ -327,14 +368,24 @@ private struct CodexLocalSigningPayload: Codable {
     var requestedAtSeconds: Int64
 }
 
+private struct CodexLocalCancelSigningPayload: Codable {
+    var schemaVersion: Int
+    var taskID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var requestedAtSeconds: Int64
+}
+
 struct CodexLocalNetworkEnvelope: Codable, Sendable {
     var kind: Kind
     var request: CodexLocalTaskRequest?
+    var cancelRequest: CodexLocalCancelRequest?
     var snapshot: CodexLocalTaskSnapshot?
     var errorMessage: String?
 
     enum Kind: String, Codable, Sendable {
         case createTask
+        case cancelTask
         case taskSnapshot
         case error
     }
@@ -492,7 +543,7 @@ struct CodexLocalTaskClient {
         request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
 
         try await connection.sendEnvelope(
-            CodexLocalNetworkEnvelope(kind: .createTask, request: request, snapshot: nil, errorMessage: nil)
+            CodexLocalNetworkEnvelope(kind: .createTask, request: request, cancelRequest: nil, snapshot: nil, errorMessage: nil)
         )
 
         let stream = CodexLocalTaskStream(
@@ -502,6 +553,48 @@ struct CodexLocalTaskClient {
             onStreamError: onStreamError
         )
         return try await stream.read(returnAfterFirstSnapshot: returnAfterFirstSnapshot)
+    }
+
+    func cancel(
+        taskID: String,
+        to companion: CodexLocalCompanion,
+        onSnapshot: @escaping @MainActor (CodexLocalTaskSnapshot) -> Void
+    ) async throws -> CodexLocalTaskSnapshot {
+        let connection = NWConnection(to: companion.endpoint, using: .tcp)
+        let reader = CodexLocalLineReader(connection: connection)
+        connection.start(queue: .global(qos: .userInitiated))
+        try await connection.waitUntilReady()
+
+        let requestedAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        var request = CodexLocalCancelRequest(
+            schemaVersion: CodexLocalNetwork.schemaVersion,
+            taskID: taskID,
+            sourceDeviceID: DeviceIdentity.id,
+            sourceDeviceName: await DeviceIdentity.displayName,
+            pairingProof: nil,
+            requestedAt: requestedAt
+        )
+        request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
+
+        try await connection.sendEnvelope(
+            CodexLocalNetworkEnvelope(kind: .cancelTask, request: nil, cancelRequest: request, snapshot: nil, errorMessage: nil)
+        )
+
+        while true {
+            let envelope = try await reader.readEnvelope()
+            switch envelope.kind {
+            case .taskSnapshot:
+                guard let snapshot = envelope.snapshot else { throw CodexLocalNetworkError.invalidRequest }
+                await onSnapshot(snapshot)
+                connection.cancel()
+                return snapshot
+            case .error:
+                connection.cancel()
+                throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
+            case .createTask, .cancelTask:
+                break
+            }
+        }
     }
 }
 
@@ -543,7 +636,7 @@ private final class CodexLocalTaskStream: @unchecked Sendable {
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
-            case .createTask:
+            case .createTask, .cancelTask:
                 break
             }
         }
@@ -568,6 +661,7 @@ final class CodexLocalCompanionServer {
         CodexLocalTaskRequest,
         @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
     ) async throws -> Void
+    typealias CancelHandler = @MainActor (CodexLocalCancelRequest) async throws -> CodexLocalTaskSnapshot
 
     private(set) var isRunning = false
     private(set) var statusMessage: String?
@@ -575,12 +669,14 @@ final class CodexLocalCompanionServer {
 
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var taskHandler: TaskHandler?
+    @ObservationIgnored private var cancelHandler: CancelHandler?
 
     func start(
         deviceID: String,
         executionMode: CodexExecutionMode,
         sandboxMode: CodexCLISandboxMode,
-        handler: @escaping TaskHandler
+        handler: @escaping TaskHandler,
+        cancelHandler: @escaping CancelHandler
     ) {
         guard listener == nil else { return }
         do {
@@ -594,6 +690,7 @@ final class CodexLocalCompanionServer {
             )
             self.listener = listener
             self.taskHandler = handler
+            self.cancelHandler = cancelHandler
             self.isRunning = true
             self.statusMessage = "Advertising local relay."
 
@@ -620,6 +717,7 @@ final class CodexLocalCompanionServer {
         listener?.cancel()
         listener = nil
         taskHandler = nil
+        cancelHandler = nil
         isRunning = false
         statusMessage = nil
     }
@@ -648,25 +746,43 @@ final class CodexLocalCompanionServer {
         do {
             try await connection.waitUntilReady()
             let envelope = try await reader.readEnvelope()
-            guard envelope.kind == .createTask,
-                  let request = envelope.request,
-                  request.schemaVersion == CodexLocalNetwork.schemaVersion,
-                  !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw CodexLocalNetworkError.invalidRequest
-            }
+            switch envelope.kind {
+            case .createTask:
+                guard let request = envelope.request,
+                      request.schemaVersion == CodexLocalNetwork.schemaVersion,
+                      !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw CodexLocalNetworkError.invalidRequest
+                }
 
-            lastRequestSummary = "\(request.sourceDeviceName): \(request.workspaceAlias)"
-            guard let taskHandler else { throw CodexLocalNetworkError.invalidRequest }
-            try await taskHandler(request) { snapshot in
-                try? await connection.sendEnvelope(
-                    CodexLocalNetworkEnvelope(kind: .taskSnapshot, request: nil, snapshot: snapshot, errorMessage: nil)
+                lastRequestSummary = "\(request.sourceDeviceName): \(request.workspaceAlias)"
+                guard let taskHandler else { throw CodexLocalNetworkError.invalidRequest }
+                try await taskHandler(request) { snapshot in
+                    try? await connection.sendEnvelope(
+                        CodexLocalNetworkEnvelope(kind: .taskSnapshot, request: nil, cancelRequest: nil, snapshot: snapshot, errorMessage: nil)
+                    )
+                }
+            case .cancelTask:
+                guard let request = envelope.cancelRequest,
+                      request.schemaVersion == CodexLocalNetwork.schemaVersion,
+                      !request.taskID.isEmpty else {
+                    throw CodexLocalNetworkError.invalidRequest
+                }
+
+                lastRequestSummary = "\(request.sourceDeviceName): cancel \(request.taskID.prefix(8))"
+                guard let cancelHandler else { throw CodexLocalNetworkError.invalidRequest }
+                let snapshot = try await cancelHandler(request)
+                try await connection.sendEnvelope(
+                    CodexLocalNetworkEnvelope(kind: .taskSnapshot, request: nil, cancelRequest: nil, snapshot: snapshot, errorMessage: nil)
                 )
+            case .taskSnapshot, .error:
+                throw CodexLocalNetworkError.invalidRequest
             }
         } catch {
             try? await connection.sendEnvelope(
                 CodexLocalNetworkEnvelope(
                     kind: .error,
                     request: nil,
+                    cancelRequest: nil,
                     snapshot: nil,
                     errorMessage: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 )

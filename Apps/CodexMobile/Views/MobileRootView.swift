@@ -355,7 +355,7 @@ struct MobileRootView: View {
                     await store.syncNow(includeHistory: false)
                 },
                 onCancelTask: { task in
-                    await store.cancelTask(taskID: task.id)
+                    await cancel(task)
                 },
                 onApprovalResponse: { approval, status in
                     await store.respondToApproval(approvalID: approval.id, status: status)
@@ -378,6 +378,23 @@ struct MobileRootView: View {
             tick += 1
             await store.syncNow(includeHistory: tick % 10 == 0)
         }
+    }
+
+    private func cancel(_ task: CodexTask) async {
+        if let localCompanion = localBrowser.companion(for: task.targetDeviceID),
+           CodexLocalPairingStore.isTrustedKeyRegistered(for: localCompanion.id) {
+            do {
+                _ = try await CodexLocalTaskClient().cancel(taskID: task.id, to: localCompanion) { snapshot in
+                    store.applyLocalNetworkSnapshot(snapshot)
+                }
+                return
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                store.recordLocalNetworkError("Local cancellation failed: \(message)")
+            }
+        }
+
+        await store.cancelTask(taskID: task.id)
     }
 
     private func checkMacCompanions() {

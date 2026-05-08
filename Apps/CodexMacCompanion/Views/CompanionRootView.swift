@@ -8,6 +8,8 @@ struct CompanionRootView: View {
     @State private var localServer = CodexLocalCompanionServer()
     @State private var localPairingCode = CodexLocalNetwork.makePairingCode()
     @State private var pairedLocalControllerCount = CodexLocalPairedControllerStore.pairedControllerCount
+    @State private var localCancellationFlags: [String: CodexTaskCancellationFlag] = [:]
+    @State private var latestLocalSnapshots: [String: CodexLocalTaskSnapshot] = [:]
     @State private var helperRuntimeStatus: CodexBackgroundAgentStatus?
     @State private var helperRuntimeStatusError: String?
     @State private var pendingHelperAction: HelperServiceAction?
@@ -539,6 +541,8 @@ struct CompanionRootView: View {
             sandboxMode: executorConfiguration.sandboxMode
         ) { request, emit in
             try await runLocalNetworkTask(request, emit: emit)
+        } cancelHandler: { request in
+            try await cancelLocalNetworkTask(request)
         }
     }
 
@@ -1384,6 +1388,11 @@ struct CompanionRootView: View {
         )
         var events: [CodexTaskEvent] = []
         var approval: CodexApproval?
+        let cancellationFlag = CodexTaskCancellationFlag()
+        localCancellationFlags[task.id] = cancellationFlag
+        defer {
+            localCancellationFlags[task.id] = nil
+        }
 
         func appendEvent(kind: TaskEventKind, message: String) {
             events.append(
@@ -1409,6 +1418,7 @@ struct CompanionRootView: View {
                 isFinal: isFinal,
                 summary: summary
             )
+            latestLocalSnapshots[task.id] = snapshot
             store.applyLocalNetworkSnapshot(snapshot)
             await emit(snapshot)
             Task {
@@ -1430,16 +1440,29 @@ struct CompanionRootView: View {
             appendEvent(kind: .status, message: "Status changed to Running.")
             await publish(isFinal: false, summary: "Running dry-run locally")
 
-            let executor = DryRunCodexExecutor()
-            try await executor.run(task: task, shouldCancel: { false }) { message in
-                appendEvent(kind: .log, message: message)
-                await publish(isFinal: false, summary: message)
-            }
+            do {
+                let executor = DryRunCodexExecutor()
+                try await executor.run(task: task, shouldCancel: { cancellationFlag.isCancelled }) { message in
+                    appendEvent(kind: .log, message: message)
+                    await publish(isFinal: false, summary: message)
+                }
 
-            task.status = .done
-            task.updatedAt = Date()
-            appendEvent(kind: .status, message: "Status changed to Done.")
-            await publish(isFinal: true, summary: "Done")
+                task.status = .done
+                task.updatedAt = Date()
+                appendEvent(kind: .status, message: "Status changed to Done.")
+                await publish(isFinal: true, summary: "Done")
+            } catch {
+                if cancellationFlag.isCancelled {
+                    if latestLocalSnapshots[task.id]?.task.status != .cancelled {
+                        task.status = .cancelled
+                        task.updatedAt = Date()
+                        appendEvent(kind: .status, message: "Status changed to Cancelled.")
+                        await publish(isFinal: true, summary: "Cancelled")
+                    }
+                    return
+                }
+                throw error
+            }
         case .codexCLI:
             try configuration.validateForApproval()
             guard let localApproval = request.localApproval,
@@ -1493,7 +1516,16 @@ struct CompanionRootView: View {
                 task.status = .failed
                 task.updatedAt = Date()
                 appendEvent(kind: .error, message: error.localizedDescription)
-                await publish(isFinal: true, summary: "Failed")
+                if cancellationFlag.isCancelled {
+                    if latestLocalSnapshots[task.id]?.task.status != .cancelled {
+                        task.status = .cancelled
+                        task.updatedAt = Date()
+                        appendEvent(kind: .status, message: "Status changed to Cancelled.")
+                        await publish(isFinal: true, summary: "Cancelled")
+                    }
+                } else {
+                    await publish(isFinal: true, summary: "Failed")
+                }
             }
         }
     }
@@ -1529,6 +1561,76 @@ struct CompanionRootView: View {
         refreshPairedLocalControllerCount()
         localPairingCode = CodexLocalNetwork.makePairingCode()
         return true
+    }
+
+    private func cancelLocalNetworkTask(_ request: CodexLocalCancelRequest) async throws -> CodexLocalTaskSnapshot {
+        try validateLocalCancellation(for: request)
+
+        guard let cancellationFlag = localCancellationFlags[request.taskID] else {
+            if let snapshot = latestLocalSnapshots[request.taskID] {
+                return snapshot
+            }
+            throw CodexLocalNetworkError.remoteError("No active local task was found on this Mac.")
+        }
+
+        cancellationFlag.cancel()
+        if executorConfiguration.executionMode == .codexCLI {
+            _ = try? await CodexCLIExecutor().cancel(taskID: request.taskID)
+        }
+
+        guard let latestSnapshot = latestLocalSnapshots[request.taskID] else {
+            throw CodexLocalNetworkError.remoteError("Local task has not published a snapshot yet.")
+        }
+
+        guard latestSnapshot.task.status == .queued
+            || latestSnapshot.task.status == .needsApproval
+            || latestSnapshot.task.status == .running else {
+            return latestSnapshot
+        }
+
+        var task = latestSnapshot.task
+        task.status = .cancelled
+        task.updatedAt = Date()
+
+        var events = latestSnapshot.events
+        events.append(
+            CodexTaskEvent(
+                id: UUID().uuidString,
+                taskID: task.id,
+                sequence: ((events.map(\.sequence).max()) ?? 0) + 1,
+                kind: .status,
+                message: "Task cancelled over signed local network.",
+                createdAt: Date()
+            )
+        )
+
+        let snapshot = CodexLocalTaskSnapshot(
+            schemaVersion: CodexLocalNetwork.schemaVersion,
+            requestID: latestSnapshot.requestID,
+            companionDevice: latestSnapshot.companionDevice,
+            task: task,
+            events: events,
+            approval: latestSnapshot.approval,
+            isFinal: true,
+            summary: "Cancelled"
+        )
+        latestLocalSnapshots[task.id] = snapshot
+        store.applyLocalNetworkSnapshot(snapshot)
+        Task {
+            await store.mirrorLocalNetworkSnapshotToCloud(snapshot)
+        }
+        return snapshot
+    }
+
+    private func validateLocalCancellation(for request: CodexLocalCancelRequest) throws {
+        guard request.hasValidPairingProof(), let pairingProof = request.pairingProof else {
+            throw CodexLocalNetworkError.remoteError("Local cancellation signature could not be verified.")
+        }
+
+        guard let storedPublicKey = CodexLocalPairedControllerStore.publicKey(for: request.sourceDeviceID),
+              storedPublicKey == pairingProof.publicKey else {
+            throw CodexLocalNetworkError.remoteError("This controller is not paired for local cancellation.")
+        }
     }
 }
 
