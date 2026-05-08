@@ -24,7 +24,7 @@ optional macOS LaunchAgent helper
 
 The Mac companion defaults to a dry-run executor behind an explicit mobile approval gate. A Codex CLI executor path is available from the companion UI, but keep dry-run selected until you intentionally register the helper and want the Mac to launch `codex exec`.
 
-When the controller and Mac companion are on the same local network, the iOS app also tries a Bonjour-advertised LAN relay before CloudKit. The LAN relay currently accepts dry-run tasks only after the controller has paired with the Mac companion: the first local task uses the 6-digit code shown on the Mac, then later LAN requests are signed by the controller's device key. Task snapshots stream back immediately, and the Mac mirrors the result to CloudKit in the background. Codex CLI tasks still use the CloudKit approval path.
+When the controller and Mac companion are on the same local network, the iOS app also reads the Mac's Bonjour-advertised relay mode before choosing a route. If the Mac companion is in `Dry Run`, the LAN relay accepts dry-run tasks after the controller has paired with the Mac companion: the first local task uses the 6-digit code shown on the Mac, then later LAN requests are signed by the controller's device key. Task snapshots stream back immediately, and the Mac mirrors the result to CloudKit in the background. If the Mac companion is in `Codex CLI`, the iOS app skips the LAN dry-run path and uses the CloudKit approval route.
 
 ## Files
 
@@ -61,7 +61,7 @@ When the controller and Mac companion are on the same local network, the iOS app
 2. Run `CodexMobile` on an iPhone/iPad running iOS 17 or newer, or on a simulator signed into the same iCloud account.
 3. Keep both devices on the same Wi-Fi if you want the local relay fast path; otherwise CloudKit handles the relay.
 4. Tap `New Task`, select the Mac, and send a prompt.
-5. If the selected Mac is reachable over Bonjour and the companion is in `Dry Run`, enter the 6-digit pairing code shown in the Mac companion window the first time you pair this controller. After that, LAN dry-run tasks are signed locally and run without waiting for CloudKit. Otherwise it falls back to the CloudKit relay.
+5. If the selected Mac is reachable over Bonjour and the companion advertises `Dry Run`, enter the 6-digit pairing code shown in the Mac companion window the first time you pair this controller. After that, LAN dry-run tasks are signed locally and run without waiting for CloudKit. If the Mac advertises `Codex CLI`, the iOS app uses the CloudKit approval relay instead.
 6. For CloudKit-routed Codex CLI tasks, the Mac companion polls every 30 seconds and changes the task to `Needs Approval`.
 7. Open the task on iOS, approve or reject the Mac approval request, then watch the timeline update.
 

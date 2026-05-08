@@ -54,6 +54,11 @@ struct TaskComposerView: View {
         return localCompanions.first { $0.id == deviceID }
     }
 
+    private var selectedImmediateLocalCompanion: CodexLocalCompanion? {
+        guard let selectedLocalCompanion, selectedLocalCompanion.supportsImmediateLocalTasks else { return nil }
+        return selectedLocalCompanion
+    }
+
     private var trimmedPrompt: String {
         prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -63,7 +68,7 @@ struct TaskComposerView: View {
     }
 
     private var requiresLocalPairing: Bool {
-        selectedLocalCompanion != nil && !isLocalDeviceKeyRegistered
+        selectedImmediateLocalCompanion != nil && !isLocalDeviceKeyRegistered
     }
 
     private var canSend: Bool {
@@ -183,10 +188,10 @@ struct TaskComposerView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if selectedLocalCompanion != nil {
-                        Label("Local network available. Signed LAN will be tried before CloudKit.", systemImage: "bolt.horizontal.icloud.fill")
+                    if let selectedLocalCompanion {
+                        Label(selectedLocalCompanion.localRelayStatusText, systemImage: "bolt.horizontal.icloud.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(selectedLocalCompanion.supportsImmediateLocalTasks ? .green : .orange)
                     }
                 }
             }
@@ -206,7 +211,7 @@ struct TaskComposerView: View {
 
     @ViewBuilder
     private var localPairingCard: some View {
-        if let selectedLocalCompanion {
+        if let selectedLocalCompanion = selectedImmediateLocalCompanion {
             ComposerCard(icon: isLocalDeviceKeyRegistered ? "checkmark.shield.fill" : "lock.badge.clock", title: "Local Pairing", tint: .green) {
                 if isLocalDeviceKeyRegistered {
                     VStack(alignment: .leading, spacing: 10) {
@@ -345,8 +350,11 @@ struct TaskComposerView: View {
         if requiresLocalPairing && normalizedLocalPairingCode.count < CodexLocalNetwork.pairingCodeLength {
             return "Pairing code needed"
         }
-        if selectedLocalCompanion != nil {
+        if selectedImmediateLocalCompanion != nil {
             return "Signed LAN ready"
+        }
+        if selectedLocalCompanion != nil {
+            return "CloudKit approval"
         }
         return "Ready to relay"
     }
@@ -367,7 +375,8 @@ struct TaskComposerView: View {
 
     private func submitTask(targetDeviceID: String) async throws {
         let normalizedWorkspace = workspaceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let localCompanion = localCompanions.first(where: { $0.id == targetDeviceID }) {
+        if let localCompanion = localCompanions.first(where: { $0.id == targetDeviceID }),
+           localCompanion.supportsImmediateLocalTasks {
             do {
                 _ = try await CodexLocalTaskClient().submit(
                     prompt: trimmedPrompt,
@@ -411,7 +420,8 @@ struct TaskComposerView: View {
             isLocalDeviceKeyRegistered = false
             return
         }
-        isLocalDeviceKeyRegistered = CodexLocalPairingStore.isTrustedKeyRegistered(for: selectedLocalCompanion.id)
+        isLocalDeviceKeyRegistered = selectedLocalCompanion.supportsImmediateLocalTasks
+            && CodexLocalPairingStore.isTrustedKeyRegistered(for: selectedLocalCompanion.id)
         localPairingCode = CodexLocalPairingStore.code(for: selectedLocalCompanion.id)
     }
 }

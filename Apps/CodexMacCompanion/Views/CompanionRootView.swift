@@ -56,6 +56,15 @@ struct CompanionRootView: View {
         historyImportState.isImporting || transcriptImportState.isImporting
     }
 
+    private var localRelayDescription: String {
+        switch executorConfiguration.executionMode {
+        case .dryRun:
+            "Advertises this Mac on the local network so nearby iPhone and iPad devices can send signed dry-run tasks without waiting for CloudKit."
+        case .codexCLI:
+            "Advertises pairing status on the local network. Codex CLI execution still uses CloudKit approval."
+        }
+    }
+
     private var runningTasks: [CodexTask] {
         store.tasks.filter { $0.status == .running }
     }
@@ -146,7 +155,10 @@ struct CompanionRootView: View {
                 stopForegroundPollingIfHelperIsEnabled()
             }
         }
-        .onChange(of: executionModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
+        .onChange(of: executionModeRaw) { _, _ in
+            writeBackgroundAgentConfiguration()
+            restartLocalRelay()
+        }
         .onChange(of: codexPath) { _, _ in writeBackgroundAgentConfiguration() }
         .onChange(of: workspaceRoot) { _, _ in writeBackgroundAgentConfiguration() }
         .onChange(of: sandboxModeRaw) { _, _ in writeBackgroundAgentConfiguration() }
@@ -297,7 +309,7 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Local Network Relay", systemImage: "bolt.horizontal.icloud.fill")
                         .font(.headline)
-                    Text("Advertises this Mac on the local network so nearby iPhone and iPad devices can send signed dry-run tasks without waiting for CloudKit.")
+                    Text(localRelayDescription)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -518,9 +530,14 @@ struct CompanionRootView: View {
     }
 
     private func startLocalRelayIfNeeded() {
-        localServer.start(deviceID: store.currentDeviceID) { request, emit in
+        localServer.start(deviceID: store.currentDeviceID, executionMode: executorConfiguration.executionMode) { request, emit in
             try await runLocalNetworkTask(request, emit: emit)
         }
+    }
+
+    private func restartLocalRelay() {
+        localServer.stop()
+        startLocalRelayIfNeeded()
     }
 
     private func refreshHelperStatus() {

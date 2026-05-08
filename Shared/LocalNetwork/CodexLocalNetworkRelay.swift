@@ -8,6 +8,10 @@ enum CodexLocalNetwork {
     static let serviceType = "_codexmobile._tcp"
     static let servicePrefix = "Codex-"
     static let pairingCodeLength = 6
+    private static let schemaTXTKey = "schema"
+    private static let modeTXTKey = "mode"
+    private static let signedTXTKey = "signed"
+    private static let localCLIKey = "localCLI"
 
     static func serviceName(deviceID: String) -> String {
         servicePrefix + deviceID
@@ -25,6 +29,20 @@ enum CodexLocalNetwork {
 
     static func normalizedPairingCode(_ code: String) -> String {
         String(code.filter(\.isNumber).prefix(pairingCodeLength))
+    }
+
+    static func txtRecord(executionMode: CodexExecutionMode) -> NWTXTRecord {
+        NWTXTRecord([
+            schemaTXTKey: String(schemaVersion),
+            modeTXTKey: executionMode.rawValue,
+            signedTXTKey: "1",
+            localCLIKey: "0"
+        ])
+    }
+
+    static func executionMode(from metadata: NWBrowser.Result.Metadata) -> CodexExecutionMode? {
+        guard case .bonjour(let txtRecord) = metadata else { return nil }
+        return txtRecord.dictionary[modeTXTKey].flatMap(CodexExecutionMode.init(rawValue:))
     }
 }
 
@@ -170,14 +188,34 @@ struct CodexLocalCompanion: Identifiable, Hashable {
     var name: String
     var endpoint: NWEndpoint
     var discoveredAt: Date
+    var executionMode: CodexExecutionMode?
+
+    var supportsImmediateLocalTasks: Bool {
+        executionMode != .codexCLI
+    }
+
+    var localRelayStatusText: String {
+        switch executionMode {
+        case .dryRun:
+            "LAN dry-run ready. Signed requests run before CloudKit."
+        case .codexCLI:
+            "Mac is in Codex CLI. Executor approval still uses CloudKit."
+        case nil:
+            "Local network available. Signed LAN will be tried before CloudKit."
+        }
+    }
 
     var device: CodexDevice {
-        CodexDevice(
+        var capabilities = DeviceIdentity.capabilities(for: .macCompanion) + ["task.relay.local", "task.relay.local.signed"]
+        if supportsImmediateLocalTasks {
+            capabilities.append("task.relay.local.dry-run")
+        }
+        return CodexDevice(
             id: id,
             name: name,
             role: .macCompanion,
             lastSeenAt: discoveredAt,
-            capabilities: DeviceIdentity.capabilities(for: .macCompanion) + ["task.relay.local", "task.relay.local.signed"]
+            capabilities: capabilities.sorted()
         )
     }
 
@@ -371,7 +409,8 @@ final class CodexLocalCompanionBrowser {
                 id: deviceID,
                 name: "Local Mac \(deviceID.prefix(6))",
                 endpoint: result.endpoint,
-                discoveredAt: Date()
+                discoveredAt: Date(),
+                executionMode: CodexLocalNetwork.executionMode(from: result.metadata)
             )
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -449,7 +488,7 @@ final class CodexLocalCompanionServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var taskHandler: TaskHandler?
 
-    func start(deviceID: String, handler: @escaping TaskHandler) {
+    func start(deviceID: String, executionMode: CodexExecutionMode, handler: @escaping TaskHandler) {
         guard listener == nil else { return }
         do {
             let parameters = NWParameters.tcp
@@ -457,7 +496,8 @@ final class CodexLocalCompanionServer {
             let listener = try NWListener(using: parameters)
             listener.service = NWListener.Service(
                 name: CodexLocalNetwork.serviceName(deviceID: deviceID),
-                type: CodexLocalNetwork.serviceType
+                type: CodexLocalNetwork.serviceType,
+                txtRecord: CodexLocalNetwork.txtRecord(executionMode: executionMode)
             )
             self.listener = listener
             self.taskHandler = handler
