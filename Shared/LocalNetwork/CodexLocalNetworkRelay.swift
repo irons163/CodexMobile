@@ -1,0 +1,477 @@
+import Foundation
+@preconcurrency import Network
+
+enum CodexLocalNetwork {
+    static let schemaVersion = 1
+    static let serviceType = "_codexmobile._tcp"
+    static let servicePrefix = "Codex-"
+
+    static func serviceName(deviceID: String) -> String {
+        servicePrefix + deviceID
+    }
+
+    static func deviceID(fromServiceName name: String) -> String? {
+        guard name.hasPrefix(servicePrefix) else { return nil }
+        let id = String(name.dropFirst(servicePrefix.count))
+        return id.isEmpty ? nil : id
+    }
+}
+
+struct CodexLocalCompanion: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var endpoint: NWEndpoint
+    var discoveredAt: Date
+
+    var device: CodexDevice {
+        CodexDevice(
+            id: id,
+            name: name,
+            role: .macCompanion,
+            lastSeenAt: discoveredAt,
+            capabilities: DeviceIdentity.capabilities(for: .macCompanion) + ["task.relay.local"]
+        )
+    }
+
+    static func == (lhs: CodexLocalCompanion, rhs: CodexLocalCompanion) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+}
+
+struct CodexLocalTaskRequest: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var requestID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var workspaceAlias: String
+    var prompt: String
+    var requestedAt: Date
+}
+
+struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var requestID: String
+    var companionDevice: CodexDevice
+    var task: CodexTask
+    var events: [CodexTaskEvent]
+    var isFinal: Bool
+    var summary: String
+}
+
+struct CodexLocalNetworkEnvelope: Codable, Sendable {
+    var kind: Kind
+    var request: CodexLocalTaskRequest?
+    var snapshot: CodexLocalTaskSnapshot?
+    var errorMessage: String?
+
+    enum Kind: String, Codable, Sendable {
+        case createTask
+        case taskSnapshot
+        case error
+    }
+}
+
+enum CodexLocalNetworkError: Error, LocalizedError {
+    case invalidService
+    case invalidRequest
+    case connectionClosed
+    case listenerUnavailable(String)
+    case remoteError(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidService:
+            "The local companion service is not valid."
+        case .invalidRequest:
+            "The local relay request is not valid."
+        case .connectionClosed:
+            "The local relay connection closed before the task finished."
+        case .listenerUnavailable(let message):
+            "Local network listener is unavailable: \(message)"
+        case .remoteError(let message):
+            message
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class CodexLocalCompanionBrowser {
+    private(set) var companions: [CodexLocalCompanion] = []
+    private(set) var isBrowsing = false
+    private(set) var statusMessage: String?
+
+    @ObservationIgnored private var browser: NWBrowser?
+
+    func start() {
+        guard browser == nil else { return }
+
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+
+        let browser = NWBrowser(
+            for: .bonjour(type: CodexLocalNetwork.serviceType, domain: nil),
+            using: parameters
+        )
+        self.browser = browser
+        isBrowsing = true
+        statusMessage = "Looking for local Mac companions..."
+
+        browser.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                self?.handleBrowserState(state)
+            }
+        }
+
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            Task { @MainActor in
+                self?.update(results: results)
+            }
+        }
+
+        browser.start(queue: .global(qos: .utility))
+    }
+
+    func stop() {
+        browser?.cancel()
+        browser = nil
+        companions = []
+        isBrowsing = false
+        statusMessage = nil
+    }
+
+    func companion(for deviceID: String) -> CodexLocalCompanion? {
+        companions.first { $0.id == deviceID }
+    }
+
+    private func handleBrowserState(_ state: NWBrowser.State) {
+        switch state {
+        case .ready:
+            statusMessage = companions.isEmpty ? "No local Mac companion found yet." : nil
+        case .failed(let error):
+            statusMessage = error.localizedDescription
+            isBrowsing = false
+        case .cancelled:
+            statusMessage = nil
+            isBrowsing = false
+        case .setup, .waiting:
+            statusMessage = "Waiting for local network access..."
+        @unknown default:
+            statusMessage = "Local discovery status changed."
+        }
+    }
+
+    private func update(results: Set<NWBrowser.Result>) {
+        let discovered = results.compactMap { result -> CodexLocalCompanion? in
+            guard case let .service(name, _, _, _) = result.endpoint,
+                  let deviceID = CodexLocalNetwork.deviceID(fromServiceName: name) else {
+                return nil
+            }
+
+            return CodexLocalCompanion(
+                id: deviceID,
+                name: "Local Mac \(deviceID.prefix(6))",
+                endpoint: result.endpoint,
+                discoveredAt: Date()
+            )
+        }
+        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        companions = discovered
+        if !discovered.isEmpty {
+            statusMessage = nil
+        }
+    }
+}
+
+struct CodexLocalTaskClient {
+    func submit(
+        prompt: String,
+        workspaceAlias: String,
+        to companion: CodexLocalCompanion,
+        onSnapshot: @escaping @MainActor (CodexLocalTaskSnapshot) -> Void
+    ) async throws -> CodexLocalTaskSnapshot {
+        let connection = NWConnection(to: companion.endpoint, using: .tcp)
+        let reader = CodexLocalLineReader(connection: connection)
+        connection.start(queue: .global(qos: .userInitiated))
+        try await connection.waitUntilReady()
+
+        let request = CodexLocalTaskRequest(
+            schemaVersion: CodexLocalNetwork.schemaVersion,
+            requestID: UUID().uuidString,
+            sourceDeviceID: DeviceIdentity.id,
+            sourceDeviceName: await DeviceIdentity.displayName,
+            workspaceAlias: workspaceAlias.isEmpty ? "default" : workspaceAlias,
+            prompt: prompt,
+            requestedAt: Date()
+        )
+        try await connection.sendEnvelope(
+            CodexLocalNetworkEnvelope(kind: .createTask, request: request, snapshot: nil, errorMessage: nil)
+        )
+
+        while true {
+            let envelope = try await reader.readEnvelope()
+            switch envelope.kind {
+            case .taskSnapshot:
+                guard let snapshot = envelope.snapshot else { throw CodexLocalNetworkError.invalidRequest }
+                await onSnapshot(snapshot)
+                if snapshot.isFinal {
+                    connection.cancel()
+                    return snapshot
+                }
+            case .error:
+                connection.cancel()
+                throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
+            case .createTask:
+                break
+            }
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class CodexLocalCompanionServer {
+    typealias TaskHandler = @MainActor (
+        CodexLocalTaskRequest,
+        @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
+    ) async throws -> Void
+
+    private(set) var isRunning = false
+    private(set) var statusMessage: String?
+    private(set) var lastRequestSummary: String?
+
+    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var taskHandler: TaskHandler?
+
+    func start(deviceID: String, handler: @escaping TaskHandler) {
+        guard listener == nil else { return }
+        do {
+            let parameters = NWParameters.tcp
+            parameters.includePeerToPeer = true
+            let listener = try NWListener(using: parameters)
+            listener.service = NWListener.Service(
+                name: CodexLocalNetwork.serviceName(deviceID: deviceID),
+                type: CodexLocalNetwork.serviceType
+            )
+            self.listener = listener
+            self.taskHandler = handler
+            self.isRunning = true
+            self.statusMessage = "Advertising local relay."
+
+            listener.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in
+                    self?.handleListenerState(state)
+                }
+            }
+
+            listener.newConnectionHandler = { [weak self] connection in
+                Task { @MainActor in
+                    await self?.handle(connection: connection)
+                }
+            }
+
+            listener.start(queue: .global(qos: .userInitiated))
+        } catch {
+            statusMessage = error.localizedDescription
+            isRunning = false
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+        taskHandler = nil
+        isRunning = false
+        statusMessage = nil
+    }
+
+    private func handleListenerState(_ state: NWListener.State) {
+        switch state {
+        case .ready:
+            isRunning = true
+            statusMessage = "Local relay is available on this network."
+        case .failed(let error):
+            isRunning = false
+            statusMessage = error.localizedDescription
+        case .cancelled:
+            isRunning = false
+            statusMessage = nil
+        case .setup, .waiting:
+            statusMessage = "Waiting for local network access..."
+        @unknown default:
+            statusMessage = "Local relay status changed."
+        }
+    }
+
+    private func handle(connection: NWConnection) async {
+        connection.start(queue: .global(qos: .userInitiated))
+        let reader = CodexLocalLineReader(connection: connection)
+        do {
+            try await connection.waitUntilReady()
+            let envelope = try await reader.readEnvelope()
+            guard envelope.kind == .createTask,
+                  let request = envelope.request,
+                  request.schemaVersion == CodexLocalNetwork.schemaVersion,
+                  !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CodexLocalNetworkError.invalidRequest
+            }
+
+            lastRequestSummary = "\(request.sourceDeviceName): \(request.workspaceAlias)"
+            guard let taskHandler else { throw CodexLocalNetworkError.invalidRequest }
+            try await taskHandler(request) { snapshot in
+                try? await connection.sendEnvelope(
+                    CodexLocalNetworkEnvelope(kind: .taskSnapshot, request: nil, snapshot: snapshot, errorMessage: nil)
+                )
+            }
+        } catch {
+            try? await connection.sendEnvelope(
+                CodexLocalNetworkEnvelope(
+                    kind: .error,
+                    request: nil,
+                    snapshot: nil,
+                    errorMessage: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                )
+            )
+        }
+        connection.cancel()
+    }
+}
+
+private final class CodexLocalLineReader {
+    private let connection: NWConnection
+    private var buffer = Data()
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func readEnvelope() async throws -> CodexLocalNetworkEnvelope {
+        let data = try await readLine()
+        return try JSONDecoder.codexLocalNetwork.decode(CodexLocalNetworkEnvelope.self, from: data)
+    }
+
+    private func readLine() async throws -> Data {
+        while true {
+            if let newlineRange = buffer.firstRange(of: Data([0x0A])) {
+                let line = buffer[..<newlineRange.lowerBound]
+                buffer.removeSubrange(..<newlineRange.upperBound)
+                return Data(line)
+            }
+
+            let chunk = try await connection.receiveChunk()
+            guard !chunk.isEmpty else { throw CodexLocalNetworkError.connectionClosed }
+            buffer.append(chunk)
+        }
+    }
+}
+
+private extension NWConnection {
+    func waitUntilReady() async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            let box = CodexLocalVoidContinuationBox(continuation)
+            stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    box.resume()
+                case .failed(let error):
+                    box.resume(throwing: error)
+                case .cancelled:
+                    box.resume(throwing: CodexLocalNetworkError.connectionClosed)
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    func sendEnvelope(_ envelope: CodexLocalNetworkEnvelope) async throws {
+        var data = try JSONEncoder.codexLocalNetwork.encode(envelope)
+        data.append(0x0A)
+        try await withCheckedThrowingContinuation { continuation in
+            let box = CodexLocalVoidContinuationBox(continuation)
+            send(content: data, completion: .contentProcessed { error in
+                if let error {
+                    box.resume(throwing: error)
+                } else {
+                    box.resume()
+                }
+            })
+        }
+    }
+
+    func receiveChunk() async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                if let data, !data.isEmpty {
+                    continuation.resume(returning: data)
+                    return
+                }
+                if isComplete {
+                    continuation.resume(throwing: CodexLocalNetworkError.connectionClosed)
+                    return
+                }
+                continuation.resume(returning: Data())
+            }
+        }
+    }
+}
+
+private final class CodexLocalVoidContinuationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didResume = false
+    private let continuation: CheckedContinuation<Void, any Error>
+
+    init(_ continuation: CheckedContinuation<Void, any Error>) {
+        self.continuation = continuation
+    }
+
+    func resume() {
+        lock.lock()
+        guard !didResume else {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        lock.unlock()
+
+        continuation.resume()
+    }
+
+    func resume(throwing error: any Error) {
+        lock.lock()
+        guard !didResume else {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        lock.unlock()
+
+        continuation.resume(throwing: error)
+    }
+}
+
+private extension JSONEncoder {
+    static var codexLocalNetwork: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+}
+
+private extension JSONDecoder {
+    static var codexLocalNetwork: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}

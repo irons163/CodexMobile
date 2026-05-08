@@ -10,22 +10,24 @@
 		0D340F8F7390C597D65F45A5 /* CompanionAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5E963CC886FF18168284940 /* CompanionAgent.swift */; };
 		1EAA86BD48E1BC38593053BD /* CloudSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DF9437DCCAC5D0D92E1DEC /* CloudSchema.swift */; };
 		1F8F2C80ADCD29BB090E23FE /* CodexHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDE9516EADB1B90E38DB061F /* CodexHelperProtocol.swift */; };
+		20F4DA0E9815639737786B7A /* CodexLocalNetworkRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 190A0A8F0172E9A1D0CBB118 /* CodexLocalNetworkRelay.swift */; };
 		24717CC9A57B8CCE57328E90 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07F9A1F5C043408C48A064D /* DeviceIdentity.swift */; };
 		28C6735B8DF364034C00CDB8 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1F90DC5F1D92507B18735F /* main.swift */; };
 		31AF86BC51DC510AD31D4401 /* CodexHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDE9516EADB1B90E38DB061F /* CodexHelperProtocol.swift */; };
 		39D4D92E61A9497959BB741D /* TaskComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C252CFAD68ED66034E0988A4 /* TaskComposerView.swift */; };
+		3CFA3F16E60AA3D2D3C0BE5B /* MobileTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACC5AC4E728A3053BEE1B55E /* MobileTheme.swift */; };
 		3F9F21741475A90C0ABBA3EA /* CodexHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDE9516EADB1B90E38DB061F /* CodexHelperProtocol.swift */; };
 		48FEB2BE055B3E1A3816C403 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49E98C579DB95204A6803934 /* TaskDetailView.swift */; };
 		49959FA95E0E3C1C056C2783 /* CodexCloudStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */; };
-		4A9927042FA52AA00011B233 /* CodexHistoryImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */; };
+		5AD982D24C4D52DF7053FCBD /* CodexMacHelper.app in Resources */ = {isa = PBXBuildFile; fileRef = EDB343FA1DC1C4C6AC4455F4 /* CodexMacHelper.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		630F62CC5BFAA24A489E2672 /* CloudRecordConvertible.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17FE8E1EE539A0BE821BAAD5 /* CloudRecordConvertible.swift */; };
-		845BE852A2C0A4F41AC713DB /* CodexMacHelper.app in Resources */ = {isa = PBXBuildFile; fileRef = 0E422FD7D90F24E160589E3E /* CodexMacHelper.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		876855F6148F1B17E285CBE5 /* CompanionTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F32F43DCAC86B446161B41B /* CompanionTheme.swift */; };
 		91952D07CD54D27531420C26 /* CodexHelperClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */; };
 		9210ECF97C54F5DFA4F7DD00 /* CodexCloudStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */; };
-		A5D5B45C8BFD4A3B8D711002 /* MobileTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5D5B45C8BFD4A3B8D711001 /* MobileTheme.swift */; };
-		A5D5B45C8BFD4A3B8D711004 /* CompanionTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5D5B45C8BFD4A3B8D711003 /* CompanionTheme.swift */; };
 		A76286D79BAC706B17550DB3 /* DryRunCodexExecutor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5577916650693CCFE0059F04 /* DryRunCodexExecutor.swift */; };
+		AA9E9D5D0C87C194C28BE93C /* CodexHistoryImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B03C6BC417DC1D69FFB55B03 /* CodexHistoryImporter.swift */; };
 		AEC375148E51A3A899E5CA01 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07F9A1F5C043408C48A064D /* DeviceIdentity.swift */; };
+		B058D8932DEF1A1797D3E52E /* CodexLocalNetworkRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 190A0A8F0172E9A1D0CBB118 /* CodexLocalNetworkRelay.swift */; };
 		BB253A178B9D204E7A6AFB70 /* CompanionRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E96264B5D17A4E8892D7382A /* CompanionRootView.swift */; };
 		C9ABF11B9368B0016EE3ED4F /* CodexModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 752F2114260E12F9EDA46A0C /* CodexModels.swift */; };
 		CF3A6AEB86506A31797DA552 /* CodexMacCompanionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C5CF96F9737C5AF290EB68D /* CodexMacCompanionApp.swift */; };
@@ -47,30 +49,33 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		0E422FD7D90F24E160589E3E /* CodexMacHelper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CodexMacHelper.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		17FE8E1EE539A0BE821BAAD5 /* CloudRecordConvertible.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudRecordConvertible.swift; sourceTree = "<group>"; };
+		190A0A8F0172E9A1D0CBB118 /* CodexLocalNetworkRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexLocalNetworkRelay.swift; sourceTree = "<group>"; };
 		20889ED8902A8B8EE636DFFD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		33DF9437DCCAC5D0D92E1DEC /* CloudSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSchema.swift; sourceTree = "<group>"; };
+		3B166DB289038E0D336C8759 /* CodexMacHelper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CodexMacHelper.entitlements; sourceTree = "<group>"; };
 		49E98C579DB95204A6803934 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
-		4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHistoryImporter.swift; sourceTree = "<group>"; };
-		4A9927052FA64DCA0011B233 /* CodexMacHelper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CodexMacHelper.entitlements; sourceTree = "<group>"; };
-		4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; name = CodexMobile.app; path = "Codex Mobile.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CodexMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4DBEC8033FCE918ACA81D0E0 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		5577916650693CCFE0059F04 /* DryRunCodexExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DryRunCodexExecutor.swift; sourceTree = "<group>"; };
 		5B35AC4802DD76FE437C254F /* CodexCloudStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexCloudStore.swift; sourceTree = "<group>"; };
 		5C5CF96F9737C5AF290EB68D /* CodexMacCompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexMacCompanionApp.swift; sourceTree = "<group>"; };
 		752F2114260E12F9EDA46A0C /* CodexModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexModels.swift; sourceTree = "<group>"; };
 		75829AEB5BBDB0FDEE7B0719 /* MobileRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRootView.swift; sourceTree = "<group>"; };
 		7A9D64F0E053A70EE41CC3DB /* CodexMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexMobileApp.swift; sourceTree = "<group>"; };
-		A5D5B45C8BFD4A3B8D711001 /* MobileTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTheme.swift; sourceTree = "<group>"; };
-		A5D5B45C8BFD4A3B8D711003 /* CompanionTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionTheme.swift; sourceTree = "<group>"; };
+		7F32F43DCAC86B446161B41B /* CompanionTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionTheme.swift; sourceTree = "<group>"; };
+		99CF82660846885F7C7484BA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		ACC5AC4E728A3053BEE1B55E /* MobileTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTheme.swift; sourceTree = "<group>"; };
 		B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHelperClient.swift; sourceTree = "<group>"; };
+		B03C6BC417DC1D69FFB55B03 /* CodexHistoryImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHistoryImporter.swift; sourceTree = "<group>"; };
 		BB1F90DC5F1D92507B18735F /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
-		BB3DB97990B88383A57AD679 /* CodexMacCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = CodexMacCompanion.app; path = "Codex Mac Companion.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB3DB97990B88383A57AD679 /* CodexMacCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CodexMacCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C07F9A1F5C043408C48A064D /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
 		C252CFAD68ED66034E0988A4 /* TaskComposerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskComposerView.swift; sourceTree = "<group>"; };
 		D5E963CC886FF18168284940 /* CompanionAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionAgent.swift; sourceTree = "<group>"; };
 		DDE9516EADB1B90E38DB061F /* CodexHelperProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHelperProtocol.swift; sourceTree = "<group>"; };
 		E96264B5D17A4E8892D7382A /* CompanionRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionRootView.swift; sourceTree = "<group>"; };
+		EDB343FA1DC1C4C6AC4455F4 /* CodexMacHelper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CodexMacHelper.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -97,6 +102,7 @@
 			isa = PBXGroup;
 			children = (
 				5C5CF96F9737C5AF290EB68D /* CodexMacCompanionApp.swift */,
+				99CF82660846885F7C7484BA /* Info.plist */,
 				B94BD30C5F72361A80397D02 /* Agent */,
 				89BE621A0AE0389736762F04 /* Views */,
 			);
@@ -108,7 +114,7 @@
 			isa = PBXGroup;
 			children = (
 				BB3DB97990B88383A57AD679 /* CodexMacCompanion.app */,
-				0E422FD7D90F24E160589E3E /* CodexMacHelper.app */,
+				EDB343FA1DC1C4C6AC4455F4 /* CodexMacHelper.app */,
 				4DB1B8DADA0FBDD3DC45B1F0 /* CodexMobile.app */,
 			);
 			name = Products;
@@ -124,6 +130,14 @@
 			path = CloudKit;
 			sourceTree = "<group>";
 		};
+		5E61F46BE665D590571707A1 /* LocalNetwork */ = {
+			isa = PBXGroup;
+			children = (
+				190A0A8F0172E9A1D0CBB118 /* CodexLocalNetworkRelay.swift */,
+			);
+			path = LocalNetwork;
+			sourceTree = "<group>";
+		};
 		62A73B67391FE350D5B0FDE2 /* Support */ = {
 			isa = PBXGroup;
 			children = (
@@ -135,9 +149,9 @@
 		65ADBF07D3509CD92BD7C1FC /* CodexMacHelper */ = {
 			isa = PBXGroup;
 			children = (
+				3B166DB289038E0D336C8759 /* CodexMacHelper.entitlements */,
 				20889ED8902A8B8EE636DFFD /* Info.plist */,
 				BB1F90DC5F1D92507B18735F /* main.swift */,
-				4A9927052FA64DCA0011B233 /* CodexMacHelper.entitlements */,
 			);
 			name = CodexMacHelper;
 			path = Apps/CodexMacHelper;
@@ -147,7 +161,7 @@
 			isa = PBXGroup;
 			children = (
 				E96264B5D17A4E8892D7382A /* CompanionRootView.swift */,
-				A5D5B45C8BFD4A3B8D711003 /* CompanionTheme.swift */,
+				7F32F43DCAC86B446161B41B /* CompanionTheme.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -164,6 +178,7 @@
 			isa = PBXGroup;
 			children = (
 				7A9D64F0E053A70EE41CC3DB /* CodexMobileApp.swift */,
+				4DBEC8033FCE918ACA81D0E0 /* Info.plist */,
 				DE0D1B7D70485B4E1F793326 /* Views */,
 			);
 			name = CodexMobile;
@@ -174,9 +189,9 @@
 			isa = PBXGroup;
 			children = (
 				B01DEB2F0AF780210E40384F /* CodexHelperClient.swift */,
+				B03C6BC417DC1D69FFB55B03 /* CodexHistoryImporter.swift */,
 				D5E963CC886FF18168284940 /* CompanionAgent.swift */,
 				5577916650693CCFE0059F04 /* DryRunCodexExecutor.swift */,
-				4A9927032FA52AA00011B233 /* CodexHistoryImporter.swift */,
 			);
 			path = Agent;
 			sourceTree = "<group>";
@@ -186,6 +201,7 @@
 			children = (
 				45926F9A4A0C8B8120211F56 /* CloudKit */,
 				1B0843AD72E3FDF0A0E64150 /* Helper */,
+				5E61F46BE665D590571707A1 /* LocalNetwork */,
 				ACA87751D948AB8EC2BA37EE /* Models */,
 				62A73B67391FE350D5B0FDE2 /* Support */,
 			);
@@ -196,9 +212,9 @@
 			isa = PBXGroup;
 			children = (
 				75829AEB5BBDB0FDEE7B0719 /* MobileRootView.swift */,
+				ACC5AC4E728A3053BEE1B55E /* MobileTheme.swift */,
 				C252CFAD68ED66034E0988A4 /* TaskComposerView.swift */,
 				49E98C579DB95204A6803934 /* TaskDetailView.swift */,
-				A5D5B45C8BFD4A3B8D711001 /* MobileTheme.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -220,7 +236,7 @@
 			packageProductDependencies = (
 			);
 			productName = CodexMacHelper;
-			productReference = 0E422FD7D90F24E160589E3E /* CodexMacHelper.app */;
+			productReference = EDB343FA1DC1C4C6AC4455F4 /* CodexMacHelper.app */;
 			productType = "com.apple.product-type.application";
 		};
 		D9BA9B61FE2A2759E294FF2D /* CodexMobile */ = {
@@ -309,7 +325,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				845BE852A2C0A4F41AC713DB /* CodexMacHelper.app in Resources */,
+				5AD982D24C4D52DF7053FCBD /* CodexMacHelper.app in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -324,15 +340,15 @@
 			);
 			inputFileListPaths = (
 			);
-				inputPaths = (
-					"$(SRCROOT)/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist",
-				);
+			inputPaths = (
+				"$(SRCROOT)/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist",
+			);
 			name = "Embed Codex Mac Helper";
 			outputFileListPaths = (
 			);
-				outputPaths = (
-					"$(TARGET_BUILD_DIR)/$(WRAPPER_NAME)/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist",
-				);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(WRAPPER_NAME)/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist",
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -euo pipefail\nAPP_BUNDLE=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}\"\nPLIST_SOURCE=\"${SRCROOT}/Apps/CodexMacCompanion/LaunchAgents/com.phil.CodexMacHelper.plist\"\nPLIST_DEST=\"${APP_BUNDLE}/Contents/Library/LaunchAgents/com.phil.CodexMacHelper.plist\"\n\nmkdir -p \"$(dirname \"${PLIST_DEST}\")\"\ncp \"${PLIST_SOURCE}\" \"${PLIST_DEST}\"\n";
@@ -348,13 +364,14 @@
 				F4A6137C9FE5149584F0089D /* CloudSchema.swift in Sources */,
 				49959FA95E0E3C1C056C2783 /* CodexCloudStore.swift in Sources */,
 				31AF86BC51DC510AD31D4401 /* CodexHelperProtocol.swift in Sources */,
+				B058D8932DEF1A1797D3E52E /* CodexLocalNetworkRelay.swift in Sources */,
 				DD0A24AB36895917DD7DE5CD /* CodexMobileApp.swift in Sources */,
 				DFADA20D154C40FCEFC4A51F /* CodexModels.swift in Sources */,
 				AEC375148E51A3A899E5CA01 /* DeviceIdentity.swift in Sources */,
 				D89ED6E5FD1D769C09225A7C /* MobileRootView.swift in Sources */,
+				3CFA3F16E60AA3D2D3C0BE5B /* MobileTheme.swift in Sources */,
 				39D4D92E61A9497959BB741D /* TaskComposerView.swift in Sources */,
 				48FEB2BE055B3E1A3816C403 /* TaskDetailView.swift in Sources */,
-				A5D5B45C8BFD4A3B8D711002 /* MobileTheme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -367,12 +384,13 @@
 				9210ECF97C54F5DFA4F7DD00 /* CodexCloudStore.swift in Sources */,
 				91952D07CD54D27531420C26 /* CodexHelperClient.swift in Sources */,
 				1F8F2C80ADCD29BB090E23FE /* CodexHelperProtocol.swift in Sources */,
+				AA9E9D5D0C87C194C28BE93C /* CodexHistoryImporter.swift in Sources */,
+				20F4DA0E9815639737786B7A /* CodexLocalNetworkRelay.swift in Sources */,
 				CF3A6AEB86506A31797DA552 /* CodexMacCompanionApp.swift in Sources */,
 				C9ABF11B9368B0016EE3ED4F /* CodexModels.swift in Sources */,
 				0D340F8F7390C597D65F45A5 /* CompanionAgent.swift in Sources */,
-				4A9927042FA52AA00011B233 /* CodexHistoryImporter.swift in Sources */,
 				BB253A178B9D204E7A6AFB70 /* CompanionRootView.swift in Sources */,
-				A5D5B45C8BFD4A3B8D711004 /* CompanionTheme.swift in Sources */,
+				876855F6148F1B17E285CBE5 /* CompanionTheme.swift in Sources */,
 				24717CC9A57B8CCE57328E90 /* DeviceIdentity.swift in Sources */,
 				A76286D79BAC706B17550DB3 /* DryRunCodexExecutor.swift in Sources */,
 			);
@@ -404,11 +422,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Entitlements/CodexMobile.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_FILE = Apps/CodexMobile/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -426,11 +440,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Entitlements/CodexMobile.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_FILE = Apps/CodexMobile/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -445,10 +455,10 @@
 		52E21FAED709CA136C58741E /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CODE_SIGN_ENTITLEMENTS = Apps/CodexMacHelper/CodexMacHelper.entitlements;
-					CREATE_INFOPLIST_SECTION_IN_BINARY = NO;
-					GENERATE_INFOPLIST_FILE = NO;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Apps/CodexMacHelper/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -515,7 +525,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 0.1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
@@ -535,9 +545,7 @@
 				CODE_SIGN_ENTITLEMENTS = Entitlements/CodexMacCompanion.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_DEBUG_DYLIB = NO;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSApplicationSupportsAutomaticGraphicsSwitching = YES;
-				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_FILE = Apps/CodexMacCompanion/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -597,7 +605,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 0.1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
@@ -612,10 +620,10 @@
 		CA84DA4B81C289DC1771CD1E /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CODE_SIGN_ENTITLEMENTS = Apps/CodexMacHelper/CodexMacHelper.entitlements;
-					CREATE_INFOPLIST_SECTION_IN_BINARY = NO;
-					GENERATE_INFOPLIST_FILE = NO;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Apps/CodexMacHelper/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -634,9 +642,7 @@
 				CODE_SIGN_ENTITLEMENTS = Entitlements/CodexMacCompanion.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_DEBUG_DYLIB = NO;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSApplicationSupportsAutomaticGraphicsSwitching = YES;
-				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_FILE = Apps/CodexMacCompanion/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

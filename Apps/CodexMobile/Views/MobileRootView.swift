@@ -11,11 +11,28 @@ struct MobileRootView: View {
     @State private var isCheckingMacCompanions = false
     @State private var composerWorkspaceAlias = "default"
     @State private var composerPrompt = ""
+    @State private var localBrowser = CodexLocalCompanionBrowser()
     @AppStorage("Mobile.historyListFilter") private var historyListFilterRaw = HistoryListFilter.all.rawValue
     @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
 
     private var macCompanions: [CodexDevice] {
-        store.devices.filter { $0.role == .macCompanion }
+        var devicesByID = Dictionary(
+            uniqueKeysWithValues: store.devices
+                .filter { $0.role == .macCompanion }
+                .map { ($0.id, $0) }
+        )
+
+        for localCompanion in localBrowser.companions {
+            if var existingDevice = devicesByID[localCompanion.id] {
+                existingDevice.lastSeenAt = max(existingDevice.lastSeenAt, localCompanion.discoveredAt)
+                existingDevice.capabilities = Array(Set(existingDevice.capabilities + localCompanion.device.capabilities)).sorted()
+                devicesByID[localCompanion.id] = existingDevice
+            } else {
+                devicesByID[localCompanion.id] = localCompanion.device
+            }
+        }
+
+        return devicesByID.values.sorted { $0.lastSeenAt > $1.lastSeenAt }
     }
 
     private var copy: MobileCopy {
@@ -107,6 +124,7 @@ struct MobileRootView: View {
         .sheet(isPresented: $isShowingComposer) {
             TaskComposerView(
                 store: store,
+                localCompanions: localBrowser.companions,
                 initialWorkspaceAlias: composerWorkspaceAlias,
                 initialPrompt: composerPrompt
             )
@@ -116,6 +134,7 @@ struct MobileRootView: View {
             MobileSettingsView()
         }
         .task {
+            localBrowser.start()
             await runRefreshLoop()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -168,6 +187,15 @@ struct MobileRootView: View {
                         }
                     }
                 }
+                .listCardRow()
+            }
+
+            Section {
+                LocalRelayStatusCard(
+                    localCount: localBrowser.companions.count,
+                    isBrowsing: localBrowser.isBrowsing,
+                    statusMessage: localBrowser.statusMessage
+                )
                 .listCardRow()
             }
 
@@ -1951,6 +1979,52 @@ private struct EmptyMacCompanionCard: View {
             .buttonStyle(.borderedProminent)
             .tint(.orange)
             .disabled(isSyncing)
+        }
+        .dashboardCard()
+    }
+}
+
+private struct LocalRelayStatusCard: View {
+    let localCount: Int
+    let isBrowsing: Bool
+    let statusMessage: String?
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var title: String {
+        localCount == 0 ? "Local relay" : "Local relay ready"
+    }
+
+    private var detail: String {
+        if localCount > 0 {
+            return "\(localCount) Mac companion\(localCount == 1 ? "" : "s") reachable on this network. New tasks will try LAN first, then fall back to CloudKit."
+        }
+        return statusMessage ?? "Looking for Mac companions advertised on this Wi-Fi network."
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: localCount > 0 ? "bolt.horizontal.icloud.fill" : "network")
+                .font(.headline)
+                .foregroundStyle(localCount > 0 ? .green : .blue)
+                .frame(width: 36, height: 36)
+                .background(MobileTheme.tintFill(localCount > 0 ? .green : .blue, colorScheme), in: Circle())
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.headline.weight(.bold))
+                    if isBrowsing && localCount == 0 {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
         }
         .dashboardCard()
     }

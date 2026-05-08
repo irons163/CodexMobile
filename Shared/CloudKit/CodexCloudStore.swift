@@ -760,6 +760,45 @@ final class CodexCloudStore {
             .first
     }
 
+    func applyLocalNetworkCompanions(_ companions: [CodexLocalCompanion]) {
+        for companion in companions {
+            upsertLocalDevice(companion.device)
+        }
+    }
+
+    func applyLocalNetworkSnapshot(_ snapshot: CodexLocalTaskSnapshot) {
+        upsertLocalDevice(snapshot.companionDevice)
+        upsertLocalTask(snapshot.task)
+        mergeLocalEvents(snapshot.events)
+        lastErrorMessage = nil
+        recordSyncSuccess(operation: "Local relay", includeHistory: false)
+    }
+
+    func recordLocalNetworkError(_ message: String) {
+        lastErrorMessage = message
+    }
+
+    func mirrorLocalNetworkSnapshotToCloud(_ snapshot: CodexLocalTaskSnapshot) async {
+        guard backendMode == .cloudKit else { return }
+
+        do {
+            try await saveMirroredDevice(snapshot.companionDevice)
+            try await saveMirroredTask(snapshot.task)
+            for event in snapshot.events {
+                try await saveMirroredEvent(event)
+            }
+            try await updateRelayIndex(
+                deviceIDs: [snapshot.companionDevice.id],
+                taskIDs: [snapshot.task.id],
+                eventIDs: snapshot.events.map(\.id)
+            )
+            lastErrorMessage = nil
+            recordSyncSuccess(operation: "Local relay mirror", includeHistory: false)
+        } catch {
+            handleCloudKitSyncError(error, operation: "Local relay mirror", includeHistory: false)
+        }
+    }
+
     func actionableTasksForCurrentDevice() -> [CodexTask] {
         tasks
             .filter { task in
@@ -967,6 +1006,33 @@ final class CodexCloudStore {
             tasks.append(task)
         }
         tasks.sort { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func upsertLocalDevice(_ device: CodexDevice) {
+        if let index = devices.firstIndex(where: { $0.id == device.id }) {
+            if device.lastSeenAt >= devices[index].lastSeenAt {
+                devices[index] = device
+            }
+        } else {
+            devices.append(device)
+        }
+        devices.sort { $0.lastSeenAt > $1.lastSeenAt }
+    }
+
+    private func mergeLocalEvents(_ newEvents: [CodexTaskEvent]) {
+        var eventsByID = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+        for event in newEvents {
+            eventsByID[event.id] = event
+        }
+        events = eventsByID.values.sorted { first, second in
+            if first.taskID == second.taskID {
+                if first.sequence == second.sequence {
+                    return first.createdAt < second.createdAt
+                }
+                return first.sequence < second.sequence
+            }
+            return first.taskID < second.taskID
+        }
     }
 
     private func mergeHistorySessions(_ sessions: [CodexHistorySession]) {
@@ -1251,6 +1317,59 @@ final class CodexCloudStore {
 
             changes(serverRecord)
             return try await database.save(serverRecord)
+        }
+    }
+
+    private func saveMirroredDevice(_ device: CodexDevice) async throws {
+        let recordID = CKRecord.ID(recordName: device.id, zoneID: CloudSchema.zoneID)
+        let record = try await recordForMirror(recordType: CloudSchema.RecordType.device, recordID: recordID)
+        let applyDevice: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.name] = device.name as CKRecordValue
+            record[CloudSchema.Field.role] = device.role.rawValue as CKRecordValue
+            record[CloudSchema.Field.lastSeenAt] = device.lastSeenAt as CKRecordValue
+            record[CloudSchema.Field.capabilities] = device.capabilities as CKRecordValue
+        }
+        applyDevice(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyDevice)
+    }
+
+    private func saveMirroredTask(_ task: CodexTask) async throws {
+        let recordID = CKRecord.ID(recordName: task.id, zoneID: CloudSchema.zoneID)
+        let record = try await recordForMirror(recordType: CloudSchema.RecordType.task, recordID: recordID)
+        let applyTask: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.targetDeviceID] = task.targetDeviceID as CKRecordValue
+            record[CloudSchema.Field.workspaceAlias] = task.workspaceAlias as CKRecordValue
+            record[CloudSchema.Field.prompt] = task.prompt as CKRecordValue
+            record[CloudSchema.Field.status] = task.status.rawValue as CKRecordValue
+            record[CloudSchema.Field.createdAt] = task.createdAt as CKRecordValue
+            record[CloudSchema.Field.updatedAt] = task.updatedAt as CKRecordValue
+        }
+        applyTask(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyTask)
+    }
+
+    private func saveMirroredEvent(_ event: CodexTaskEvent) async throws {
+        let recordID = CKRecord.ID(recordName: event.id, zoneID: CloudSchema.zoneID)
+        let record = try await recordForMirror(recordType: CloudSchema.RecordType.taskEvent, recordID: recordID)
+        let applyEvent: (CKRecord) -> Void = { record in
+            record[CloudSchema.Field.taskID] = event.taskID as CKRecordValue
+            record[CloudSchema.Field.sequence] = event.sequence as CKRecordValue
+            record[CloudSchema.Field.kind] = event.kind.rawValue as CKRecordValue
+            record[CloudSchema.Field.message] = event.message as CKRecordValue
+            record[CloudSchema.Field.createdAt] = event.createdAt as CKRecordValue
+        }
+        applyEvent(record)
+        _ = try await saveRecordHandlingServerChange(record, applying: applyEvent)
+    }
+
+    private func recordForMirror(recordType: String, recordID: CKRecord.ID) async throws -> CKRecord {
+        do {
+            return try await database.record(for: recordID)
+        } catch {
+            if let cloudError = error as? CKError, cloudError.code == .unknownItem {
+                return CKRecord(recordType: recordType, recordID: recordID)
+            }
+            throw error
         }
     }
 

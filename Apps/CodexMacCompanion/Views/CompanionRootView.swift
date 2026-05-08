@@ -5,6 +5,7 @@ struct CompanionRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var agent: CompanionAgent?
     @State private var helperService = CodexHelperServiceController()
+    @State private var localServer = CodexLocalCompanionServer()
     @State private var helperRuntimeStatus: CodexBackgroundAgentStatus?
     @State private var helperRuntimeStatusError: String?
     @State private var pendingHelperAction: HelperServiceAction?
@@ -69,6 +70,7 @@ struct CompanionRootView: View {
     private var preflightChecks: [CompanionPreflightCheck] {
         [
             cloudKitPreflightCheck,
+            localNetworkPreflightCheck,
             pollingPreflightCheck,
             helperPreflightCheck,
             backgroundConfigurationPreflightCheck
@@ -105,6 +107,7 @@ struct CompanionRootView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     header
                     executorSettings
+                    localRelayPanel
                     preflightPanel
                     controls
                     syncDiagnosticsPanel
@@ -121,6 +124,7 @@ struct CompanionRootView: View {
             helperService.refresh()
             refreshHelperRuntimeStatus()
             writeBackgroundAgentConfiguration()
+            startLocalRelayIfNeeded()
             let currentAgent = ensureAgent()
             if helperService.state == .enabled {
                 currentAgent.stop()
@@ -284,6 +288,49 @@ struct CompanionRootView: View {
         .background(CompanionTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    private var localRelayPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Local Network Relay", systemImage: "bolt.horizontal.icloud.fill")
+                        .font(.headline)
+                    Text("Advertises this Mac on the local network so nearby iPhone and iPad devices can send dry-run tasks without waiting for CloudKit.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Label(localServer.isRunning ? "Ready" : "Unavailable", systemImage: localServer.isRunning ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(localServer.isRunning ? .green : .orange)
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(localServer.statusMessage ?? "Local relay has not started yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Restart") {
+                    localServer.stop()
+                    startLocalRelayIfNeeded()
+                }
+                .controlSize(.small)
+            }
+
+            if let lastRequestSummary = localServer.lastRequestSummary {
+                Text("Last local request: \(lastRequestSummary)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("Codex CLI over LAN is disabled until device pairing is added. CloudKit approval remains the path for real executor access.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .companionPanel()
+    }
+
     private func writeBackgroundAgentConfiguration() {
         let configuration = CodexBackgroundAgentConfiguration(
             schemaVersion: CodexHelperProtocol.schemaVersion,
@@ -421,6 +468,12 @@ struct CompanionRootView: View {
         return createdAgent
     }
 
+    private func startLocalRelayIfNeeded() {
+        localServer.start(deviceID: store.currentDeviceID) { request, emit in
+            try await runLocalNetworkTask(request, emit: emit)
+        }
+    }
+
     private func refreshHelperStatus() {
         helperService.refresh()
         refreshHelperRuntimeStatus()
@@ -524,6 +577,7 @@ struct CompanionRootView: View {
         CompanionPreflightPanel(checks: preflightChecks) {
             refreshHelperStatus()
             writeBackgroundAgentConfiguration()
+            startLocalRelayIfNeeded()
             Task { await store.syncNow(includeHistory: false) }
         }
     }
@@ -570,6 +624,23 @@ struct CompanionRootView: View {
             return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Idle; background helper is enabled.", state: .success)
         }
         return CompanionPreflightCheck(id: "polling", title: "Foreground polling", detail: "Idle.", state: .warning)
+    }
+
+    private var localNetworkPreflightCheck: CompanionPreflightCheck {
+        if localServer.isRunning {
+            return CompanionPreflightCheck(
+                id: "local-network",
+                title: "Local relay",
+                detail: localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType).",
+                state: .success
+            )
+        }
+        return CompanionPreflightCheck(
+            id: "local-network",
+            title: "Local relay",
+            detail: localServer.statusMessage ?? "Not advertising on the local network.",
+            state: .warning
+        )
     }
 
     private var helperPreflightCheck: CompanionPreflightCheck {
@@ -1219,6 +1290,77 @@ struct CompanionRootView: View {
 
     private func latestActivity(for task: CodexTask) -> TaskActivityDisplay? {
         TaskActivityDisplay.latest(task: task, events: store.events(for: task.id))
+    }
+
+    private func runLocalNetworkTask(
+        _ request: CodexLocalTaskRequest,
+        emit: @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
+    ) async throws {
+        guard executorConfiguration.executionMode == .dryRun else {
+            throw CodexLocalNetworkError.remoteError("Local network relay currently supports Dry Run only. Use CloudKit approval for Codex CLI tasks.")
+        }
+
+        let now = Date()
+        var task = CodexTask(
+            id: request.requestID,
+            targetDeviceID: store.currentDeviceID,
+            workspaceAlias: request.workspaceAlias.isEmpty ? "default" : request.workspaceAlias,
+            prompt: request.prompt,
+            status: .queued,
+            createdAt: now,
+            updatedAt: now
+        )
+        var events: [CodexTaskEvent] = []
+
+        func appendEvent(kind: TaskEventKind, message: String) {
+            events.append(
+                CodexTaskEvent(
+                    id: UUID().uuidString,
+                    taskID: task.id,
+                    sequence: events.count + 1,
+                    kind: kind,
+                    message: message,
+                    createdAt: Date()
+                )
+            )
+        }
+
+        func publish(isFinal: Bool, summary: String) async {
+            let snapshot = CodexLocalTaskSnapshot(
+                schemaVersion: CodexLocalNetwork.schemaVersion,
+                requestID: request.requestID,
+                companionDevice: store.currentDevice,
+                task: task,
+                events: events,
+                isFinal: isFinal,
+                summary: summary
+            )
+            store.applyLocalNetworkSnapshot(snapshot)
+            await emit(snapshot)
+            Task {
+                await store.mirrorLocalNetworkSnapshotToCloud(snapshot)
+            }
+        }
+
+        appendEvent(kind: .status, message: "Task accepted over local network.")
+        await publish(isFinal: false, summary: "Queued over LAN")
+
+        try await Task.sleep(for: .milliseconds(250))
+        task.status = .running
+        task.updatedAt = Date()
+        appendEvent(kind: .status, message: "Status changed to Running.")
+        await publish(isFinal: false, summary: "Running dry-run locally")
+
+        let executor = DryRunCodexExecutor()
+        try await executor.run(task: task, shouldCancel: { false }) { message in
+            appendEvent(kind: .log, message: message)
+            await publish(isFinal: false, summary: message)
+        }
+
+        task.status = .done
+        task.updatedAt = Date()
+        appendEvent(kind: .status, message: "Status changed to Done.")
+        await publish(isFinal: true, summary: "Done")
     }
 }
 

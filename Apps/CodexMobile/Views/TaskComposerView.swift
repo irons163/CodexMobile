@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TaskComposerView: View {
     var store: CodexCloudStore
+    var localCompanions: [CodexLocalCompanion]
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var prompt: String
@@ -10,18 +11,45 @@ struct TaskComposerView: View {
     @State private var isSubmitting = false
     @FocusState private var isPromptFocused: Bool
 
-    init(store: CodexCloudStore, initialWorkspaceAlias: String = "default", initialPrompt: String = "") {
+    init(
+        store: CodexCloudStore,
+        localCompanions: [CodexLocalCompanion] = [],
+        initialWorkspaceAlias: String = "default",
+        initialPrompt: String = ""
+    ) {
         self.store = store
+        self.localCompanions = localCompanions
         _workspaceAlias = State(initialValue: initialWorkspaceAlias.isEmpty ? "default" : initialWorkspaceAlias)
         _prompt = State(initialValue: initialPrompt)
     }
 
     private var macDevices: [CodexDevice] {
-        store.devices.filter { $0.role == .macCompanion }
+        var devicesByID = Dictionary(
+            uniqueKeysWithValues: store.devices
+                .filter { $0.role == .macCompanion }
+                .map { ($0.id, $0) }
+        )
+
+        for localCompanion in localCompanions {
+            if var existingDevice = devicesByID[localCompanion.id] {
+                existingDevice.lastSeenAt = max(existingDevice.lastSeenAt, localCompanion.discoveredAt)
+                existingDevice.capabilities = Array(Set(existingDevice.capabilities + localCompanion.device.capabilities)).sorted()
+                devicesByID[localCompanion.id] = existingDevice
+            } else {
+                devicesByID[localCompanion.id] = localCompanion.device
+            }
+        }
+
+        return devicesByID.values.sorted { $0.lastSeenAt > $1.lastSeenAt }
     }
 
     private var selectedMacDevice: CodexDevice? {
         macDevices.first { $0.id == (selectedDeviceID ?? macDevices.first?.id) }
+    }
+
+    private var selectedLocalCompanion: CodexLocalCompanion? {
+        guard let deviceID = selectedDeviceID ?? macDevices.first?.id else { return nil }
+        return localCompanions.first { $0.id == deviceID }
     }
 
     private var trimmedPrompt: String {
@@ -136,6 +164,12 @@ struct TaskComposerView: View {
                         .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
+
+                    if selectedLocalCompanion != nil {
+                        Label("Local network available. This task will try LAN before CloudKit.", systemImage: "bolt.horizontal.icloud.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
                 }
             }
         }
@@ -206,7 +240,7 @@ struct TaskComposerView: View {
     private var sendBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(macDevices.isEmpty ? "Waiting for Mac" : "Ready to relay")
+                Text(macDevices.isEmpty ? "Waiting for Mac" : selectedLocalCompanion == nil ? "Ready to relay" : "Ready over LAN")
                     .font(.footnote.weight(.bold))
                 Text(macDevices.isEmpty ? "Open the Mac companion first." : "\(trimmedPrompt.count) characters")
                     .font(.caption)
@@ -238,19 +272,43 @@ struct TaskComposerView: View {
     private func submit() {
         guard let targetDeviceID = selectedDeviceID ?? macDevices.first?.id else { return }
         isSubmitting = true
-        Task {
+        Task { @MainActor in
             do {
-                _ = try await store.createTask(
-                    prompt: trimmedPrompt,
-                    targetDeviceID: targetDeviceID,
-                    workspaceAlias: workspaceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
+                try await submitTask(targetDeviceID: targetDeviceID)
                 dismiss()
             } catch {
                 await store.syncNow()
             }
             isSubmitting = false
         }
+    }
+
+    private func submitTask(targetDeviceID: String) async throws {
+        let normalizedWorkspace = workspaceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let localCompanion = localCompanions.first(where: { $0.id == targetDeviceID }) {
+            do {
+                _ = try await CodexLocalTaskClient().submit(
+                    prompt: trimmedPrompt,
+                    workspaceAlias: normalizedWorkspace,
+                    to: localCompanion
+                ) { snapshot in
+                    store.applyLocalNetworkSnapshot(snapshot)
+                }
+                return
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                store.recordLocalNetworkError("Local relay failed: \(message)")
+                guard store.devices.contains(where: { $0.id == targetDeviceID }) else {
+                    throw error
+                }
+            }
+        }
+
+        _ = try await store.createTask(
+            prompt: trimmedPrompt,
+            targetDeviceID: targetDeviceID,
+            workspaceAlias: normalizedWorkspace
+        )
     }
 }
 

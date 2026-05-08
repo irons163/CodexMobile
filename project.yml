@@ -24,11 +24,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.phil.CodexMobile
         PRODUCT_NAME: Codex Mobile
         CODE_SIGN_ENTITLEMENTS: Entitlements/CodexMobile.entitlements
-        GENERATE_INFOPLIST_FILE: "YES"
-        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
-        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: "YES"
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_FILE: Apps/CodexMobile/Info.plist
     scheme:
       testTargets: []
   CodexMacCompanion:
@@ -47,9 +43,7 @@ targets:
         PRODUCT_NAME: Codex Mac Companion
         CODE_SIGN_ENTITLEMENTS: Entitlements/CodexMacCompanion.entitlements
         ENABLE_DEBUG_DYLIB: "NO"
-        GENERATE_INFOPLIST_FILE: "YES"
-        INFOPLIST_KEY_NSPrincipalClass: NSApplication
-        INFOPLIST_KEY_NSApplicationSupportsAutomaticGraphicsSwitching: "YES"
+        INFOPLIST_FILE: Apps/CodexMacCompanion/Info.plist
     postBuildScripts:
       - name: Embed Codex Mac Helper
         basedOnDependencyAnalysis: false
@@ -68,7 +62,7 @@ targets:
     scheme:
       testTargets: []
   CodexMacHelper:
-    type: tool
+    type: application
     platform: macOS
     sources:
       - path: Shared/Helper
@@ -79,6 +73,8 @@ targets:
         CFBundleIdentifier: com.phil.CodexMacHelper
         CFBundleName: CodexMacHelper
         CFBundleDisplayName: Codex Mac Helper
+        CFBundlePackageType: APPL
+        LSBackgroundOnly: true
     settings:
       base:
         CREATE_INFOPLIST_SECTION_IN_BINARY: "YES"
