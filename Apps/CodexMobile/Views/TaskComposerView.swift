@@ -12,6 +12,7 @@ struct TaskComposerView: View {
     @State private var isLocalDeviceKeyRegistered = false
     @State private var approvesLocalCodexCLI = false
     @State private var isSubmitting = false
+    @State private var submitErrorMessage: String?
     @FocusState private var isPromptFocused: Bool
 
     init(
@@ -109,6 +110,16 @@ struct TaskComposerView: View {
             && (!requiresLocalPairing || normalizedLocalPairingCode.count == CodexLocalNetwork.pairingCodeLength)
     }
 
+    private var submitErrorPresented: Binding<Bool> {
+        Binding {
+            submitErrorMessage != nil
+        } set: { isPresented in
+            if !isPresented {
+                submitErrorMessage = nil
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -133,6 +144,13 @@ struct TaskComposerView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
+            }
+            .alert("Task not sent", isPresented: submitErrorPresented) {
+                Button("OK", role: .cancel) {
+                    submitErrorMessage = nil
+                }
+            } message: {
+                Text(submitErrorMessage ?? "The task could not be relayed.")
             }
             .safeAreaInset(edge: .bottom) {
                 sendBar
@@ -434,6 +452,7 @@ struct TaskComposerView: View {
                 try await submitTask(targetDeviceID: targetDeviceID)
                 dismiss()
             } catch {
+                submitErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 await store.syncNow()
             }
             isSubmitting = false
