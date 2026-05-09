@@ -10,6 +10,7 @@ struct CompanionRootView: View {
     @State private var pairedLocalControllerCount = CodexLocalPairedControllerStore.pairedControllerCount
     @State private var localCancellationFlags: [String: CodexTaskCancellationFlag] = [:]
     @State private var latestLocalSnapshots: [String: CodexLocalTaskSnapshot] = [:]
+    @State private var localTaskSourceDeviceIDs: [String: String] = [:]
     @State private var helperRuntimeStatus: CodexBackgroundAgentStatus?
     @State private var helperRuntimeStatusError: String?
     @State private var pendingHelperAction: HelperServiceAction?
@@ -1390,6 +1391,7 @@ struct CompanionRootView: View {
         var approval: CodexApproval?
         let cancellationFlag = CodexTaskCancellationFlag()
         localCancellationFlags[task.id] = cancellationFlag
+        localTaskSourceDeviceIDs[task.id] = request.sourceDeviceID
         defer {
             localCancellationFlags[task.id] = nil
         }
@@ -1565,6 +1567,10 @@ struct CompanionRootView: View {
 
     private func cancelLocalNetworkTask(_ request: CodexLocalCancelRequest) async throws -> CodexLocalTaskSnapshot {
         try validateLocalCancellation(for: request)
+
+        guard localTaskSourceDeviceIDs[request.taskID] == request.sourceDeviceID else {
+            throw CodexLocalNetworkError.remoteError("Only the controller that created this local task can cancel it over LAN.")
+        }
 
         guard let cancellationFlag = localCancellationFlags[request.taskID] else {
             if let snapshot = latestLocalSnapshots[request.taskID] {
