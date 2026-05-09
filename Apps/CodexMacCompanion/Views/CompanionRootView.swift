@@ -38,6 +38,9 @@ struct CompanionRootView: View {
         )
     }
 
+    private var supportsLocalCodexCLIRelay: Bool {
+        executorConfiguration.executionMode == .codexCLI && helperService.state == .enabled
+    }
 
     private var selectedTranscriptSession: CodexHistorySession? {
         if let selectedTranscriptSessionID,
@@ -66,7 +69,11 @@ struct CompanionRootView: View {
         case .dryRun:
             "Advertises this Mac on the local network so nearby iPhone and iPad devices can send signed dry-run tasks without waiting for CloudKit."
         case .codexCLI:
-            "Advertises this Mac on the local network so paired iPhone and iPad devices can approve one Codex CLI task before sending it over signed LAN."
+            if supportsLocalCodexCLIRelay {
+                "Advertises this Mac on the local network so paired iPhone and iPad devices can approve one Codex CLI task before sending it over signed LAN."
+            } else {
+                "Advertises this Mac on the local network. Register and enable the helper before nearby controllers can use local Codex CLI."
+            }
         }
     }
 
@@ -155,9 +162,7 @@ struct CompanionRootView: View {
                 } catch {
                     break
                 }
-                helperService.refresh()
-                refreshHelperRuntimeStatus()
-                stopForegroundPollingIfHelperIsEnabled()
+                refreshHelperStatus()
             }
         }
         .onChange(of: executionModeRaw) { _, _ in
@@ -541,7 +546,8 @@ struct CompanionRootView: View {
         localServer.start(
             deviceID: store.currentDeviceID,
             executionMode: executorConfiguration.executionMode,
-            sandboxMode: executorConfiguration.sandboxMode
+            sandboxMode: executorConfiguration.sandboxMode,
+            supportsLocalCLI: supportsLocalCodexCLIRelay
         ) { request, emit in
             try await runLocalNetworkTask(request, emit: emit)
         } cancelHandler: { request in
@@ -555,9 +561,13 @@ struct CompanionRootView: View {
     }
 
     private func refreshHelperStatus() {
+        let previousState = helperService.state
         helperService.refresh()
         refreshHelperRuntimeStatus()
         stopForegroundPollingIfHelperIsEnabled()
+        if previousState != helperService.state {
+            restartLocalRelay()
+        }
     }
 
     private func stopForegroundPollingIfHelperIsEnabled() {
@@ -566,6 +576,7 @@ struct CompanionRootView: View {
     }
 
     private func perform(_ action: HelperServiceAction) {
+        let previousState = helperService.state
         switch action {
         case .register:
             helperService.register()
@@ -575,6 +586,9 @@ struct CompanionRootView: View {
             if helperService.state != .enabled {
                 ensureAgent().start()
             }
+        }
+        if previousState != helperService.state {
+            restartLocalRelay()
         }
         pendingHelperAction = nil
     }
@@ -708,10 +722,16 @@ struct CompanionRootView: View {
 
     private var localNetworkPreflightCheck: CompanionPreflightCheck {
         if localServer.isRunning {
+            let detail: String
+            if executorConfiguration.executionMode == .codexCLI, !supportsLocalCodexCLIRelay {
+                detail = "Advertising Bonjour service \(CodexLocalNetwork.serviceType); local Codex CLI is hidden until the helper is enabled."
+            } else {
+                detail = localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType); signed pairing enabled."
+            }
             return CompanionPreflightCheck(
                 id: "local-network",
                 title: "Local relay",
-                detail: localServer.statusMessage ?? "Advertising Bonjour service \(CodexLocalNetwork.serviceType); signed pairing enabled.",
+                detail: detail,
                 state: .success
             )
         }
@@ -1468,6 +1488,9 @@ struct CompanionRootView: View {
                 throw error
             }
         case .codexCLI:
+            guard supportsLocalCodexCLIRelay else {
+                throw CodexLocalNetworkError.remoteError("Local Codex CLI requires the Mac helper to be enabled.")
+            }
             try configuration.validateForApproval()
             guard let localApproval = request.localApproval,
                   localApproval.status == .approved,

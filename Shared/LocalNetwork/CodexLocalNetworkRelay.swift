@@ -32,13 +32,17 @@ enum CodexLocalNetwork {
         String(code.filter(\.isNumber).prefix(pairingCodeLength))
     }
 
-    static func txtRecord(executionMode: CodexExecutionMode, sandboxMode: CodexCLISandboxMode) -> NWTXTRecord {
+    static func txtRecord(
+        executionMode: CodexExecutionMode,
+        sandboxMode: CodexCLISandboxMode,
+        supportsLocalCLI: Bool
+    ) -> NWTXTRecord {
         NWTXTRecord([
             schemaTXTKey: String(schemaVersion),
             modeTXTKey: executionMode.rawValue,
             sandboxTXTKey: sandboxMode.rawValue,
             signedTXTKey: "1",
-            localCLIKey: executionMode == .codexCLI ? "1" : "0"
+            localCLIKey: supportsLocalCLI ? "1" : "0"
         ])
     }
 
@@ -675,6 +679,7 @@ final class CodexLocalCompanionServer {
         deviceID: String,
         executionMode: CodexExecutionMode,
         sandboxMode: CodexCLISandboxMode,
+        supportsLocalCLI: Bool,
         handler: @escaping TaskHandler,
         cancelHandler: @escaping CancelHandler
     ) {
@@ -686,7 +691,11 @@ final class CodexLocalCompanionServer {
             listener.service = NWListener.Service(
                 name: CodexLocalNetwork.serviceName(deviceID: deviceID),
                 type: CodexLocalNetwork.serviceType,
-                txtRecord: CodexLocalNetwork.txtRecord(executionMode: executionMode, sandboxMode: sandboxMode)
+                txtRecord: CodexLocalNetwork.txtRecord(
+                    executionMode: executionMode,
+                    sandboxMode: sandboxMode,
+                    supportsLocalCLI: supportsLocalCLI
+                )
             )
             self.listener = listener
             self.taskHandler = handler
