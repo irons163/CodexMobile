@@ -11,6 +11,8 @@ struct MobileRootView: View {
     @State private var isCheckingMacCompanions = false
     @State private var composerWorkspaceAlias = "default"
     @State private var composerPrompt = ""
+    @State private var localHistoryPairingCode = ""
+    @State private var isLocalHistorySyncing = false
     @State private var localBrowser = CodexLocalCompanionBrowser()
     @AppStorage("Mobile.historyListFilter") private var historyListFilterRaw = HistoryListFilter.all.rawValue
     @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
@@ -75,8 +77,22 @@ struct MobileRootView: View {
         store.historySessions.compactMap(\.fullTranscriptSyncedAt).max()
     }
 
+    private var localHistoryCompanion: CodexLocalCompanion? {
+        localBrowser.companions.first
+    }
+
+    private var isLocalHistoryPairingRequired: Bool {
+        guard let localHistoryCompanion else { return false }
+        return !CodexLocalPairingStore.isTrustedKeyRegistered(for: localHistoryCompanion.id)
+    }
+
+    private var normalizedLocalHistoryPairingCode: String {
+        CodexLocalNetwork.normalizedPairingCode(localHistoryPairingCode)
+    }
+
     private var isHistoryPlaceholderLoading: Bool {
         store.isHistorySyncing
+            || isLocalHistorySyncing
             || (store.backendMode == .cloudKit && store.historySessions.isEmpty && store.lastSyncReport == nil)
     }
 
@@ -137,9 +153,22 @@ struct MobileRootView: View {
             localBrowser.start()
             await runRefreshLoop()
         }
+        .onChange(of: localBrowser.companions) { _, companions in
+            store.applyLocalNetworkCompanions(companions)
+            Task { await syncLocalHistoryIfPossible() }
+        }
+        .onChange(of: localHistoryPairingCode) { _, newValue in
+            let normalized = CodexLocalNetwork.normalizedPairingCode(newValue)
+            if normalized != newValue {
+                localHistoryPairingCode = normalized
+            }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
-            Task { await store.syncNow(includeHistory: false) }
+            Task {
+                await store.syncNow(includeHistory: false)
+                await syncLocalHistoryIfPossible()
+            }
         }
         .onChange(of: historyListFilterRaw) { _, _ in
             switch selectedSidebarItem {
@@ -225,8 +254,16 @@ struct MobileRootView: View {
 
             Section {
                 if store.historySessions.isEmpty {
-                    EmptyHistoryCard(isLoading: isHistoryPlaceholderLoading) {
+                    EmptyHistoryCard(
+                        isLoading: isHistoryPlaceholderLoading,
+                        localCompanionName: localHistoryCompanion?.name,
+                        requiresLocalPairing: isLocalHistoryPairingRequired,
+                        localPairingCode: $localHistoryPairingCode,
+                        isLocalHistorySyncing: isLocalHistorySyncing
+                    ) {
                         Task { await store.syncNow(includeHistory: true) }
+                    } syncLocalHistory: {
+                        syncLocalHistoryFromDashboard()
                     }
                         .listCardRow()
                 } else {
@@ -371,12 +408,67 @@ struct MobileRootView: View {
     private func runRefreshLoop() async {
         await store.bootstrap()
         await store.syncNow(includeHistory: true)
+        await syncLocalHistoryIfPossible()
 
         var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(30))
             tick += 1
             await store.syncNow(includeHistory: tick % 10 == 0)
+            await syncLocalHistoryIfPossible()
+        }
+    }
+
+    private func syncLocalHistoryIfPossible() async {
+        guard store.historySessions.isEmpty,
+              !isLocalHistorySyncing,
+              let companion = localHistoryCompanion,
+              CodexLocalPairingStore.isTrustedKeyRegistered(for: companion.id) else {
+            return
+        }
+        await fetchLocalHistory(from: companion, pairingCode: "", reportsErrors: false)
+    }
+
+    private func syncLocalHistoryFromDashboard() {
+        guard let companion = localHistoryCompanion else {
+            Task { await store.syncNow(includeHistory: true) }
+            return
+        }
+
+        if isLocalHistoryPairingRequired,
+           normalizedLocalHistoryPairingCode.count < CodexLocalNetwork.pairingCodeLength {
+            store.recordLocalNetworkError("Enter the 6-digit pairing code shown in the Mac companion to sync history over LAN.")
+            return
+        }
+
+        let pairingCode = isLocalHistoryPairingRequired ? normalizedLocalHistoryPairingCode : ""
+        Task { @MainActor in
+            await fetchLocalHistory(from: companion, pairingCode: pairingCode, reportsErrors: true)
+        }
+    }
+
+    private func fetchLocalHistory(
+        from companion: CodexLocalCompanion,
+        pairingCode: String,
+        reportsErrors: Bool
+    ) async {
+        guard !isLocalHistorySyncing else { return }
+        isLocalHistorySyncing = true
+        defer { isLocalHistorySyncing = false }
+
+        do {
+            let response = try await CodexLocalHistoryClient().fetch(
+                limit: 120,
+                pairingCode: pairingCode,
+                from: companion
+            )
+            store.applyLocalHistoryResponse(response)
+            CodexLocalPairingStore.markTrustedKeyRegistered(for: companion.id)
+            localHistoryPairingCode = ""
+        } catch {
+            guard reportsErrors else { return }
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            store.recordLocalNetworkError("Local history sync failed: \(message)")
         }
     }
 
@@ -948,7 +1040,17 @@ private struct EmptyTasksCard: View {
 
 private struct EmptyHistoryCard: View {
     let isLoading: Bool
+    let localCompanionName: String?
+    let requiresLocalPairing: Bool
+    @Binding var localPairingCode: String
+    let isLocalHistorySyncing: Bool
     let syncHistory: () -> Void
+    let syncLocalHistory: () -> Void
+
+    private var canSyncLocalHistory: Bool {
+        !isLocalHistorySyncing
+            && (!requiresLocalPairing || CodexLocalNetwork.normalizedPairingCode(localPairingCode).count == CodexLocalNetwork.pairingCodeLength)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -967,9 +1069,45 @@ private struct EmptyHistoryCard: View {
                 Label("No Mac history loaded", systemImage: "clock.badge.questionmark")
                     .font(.headline.weight(.bold))
 
-                Text("History is stored in CloudKit and may still be loading after an app update. Sync now to fetch imported Codex session titles, workspaces, models, and timestamps.")
+                Text("Sync now to fetch imported Codex session titles, workspaces, models, and timestamps from CloudKit or a paired Mac on this network.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+
+                if let localCompanionName {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Divider()
+
+                        Label("\(localCompanionName) is reachable over LAN", systemImage: "bolt.horizontal.icloud.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.green)
+
+                        if requiresLocalPairing {
+                            Text("Enter the 6-digit pairing code shown in the Mac companion before syncing history over signed LAN.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+
+                            TextField("000000", text: $localPairingCode)
+                                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .multilineTextAlignment(.center)
+                                .padding(12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+
+                        Button(action: syncLocalHistory) {
+                            HStack(spacing: 8) {
+                                if isLocalHistorySyncing {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Label(isLocalHistorySyncing ? "Syncing over LAN" : "Sync over LAN", systemImage: "bolt.horizontal")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canSyncLocalHistory)
+                    }
+                }
 
                 Button(action: syncHistory) {
                     Label("Sync history", systemImage: "arrow.clockwise")

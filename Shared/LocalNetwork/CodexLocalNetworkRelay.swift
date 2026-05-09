@@ -115,6 +115,15 @@ enum CodexLocalPairingStore {
         )
     }
 
+    static func proof(for request: CodexLocalHistoryRequest, companionID: String) throws -> CodexLocalPairingProof {
+        let privateKey = try privateKey(for: companionID)
+        let signature = try privateKey.signature(for: request.signingPayloadData())
+        return CodexLocalPairingProof(
+            publicKey: privateKey.publicKey.rawRepresentation.base64EncodedString(),
+            signature: signature.derRepresentation.base64EncodedString()
+        )
+    }
+
     private static func privateKey(for deviceID: String) throws -> P256.Signing.PrivateKey {
         if let data = try loadPrivateKeyData(for: deviceID) {
             return try P256.Signing.PrivateKey(rawRepresentation: data)
@@ -346,6 +355,42 @@ struct CodexLocalCancelRequest: Codable, Hashable, Sendable {
     }
 }
 
+struct CodexLocalHistoryRequest: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var requestID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var pairingCode: String
+    var pairingProof: CodexLocalPairingProof?
+    var limit: Int
+    var requestedAt: Date
+
+    func signingPayloadData() throws -> Data {
+        let payload = CodexLocalHistorySigningPayload(
+            schemaVersion: schemaVersion,
+            requestID: requestID,
+            sourceDeviceID: sourceDeviceID,
+            sourceDeviceName: sourceDeviceName,
+            pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            limit: limit,
+            requestedAtSeconds: Int64(requestedAt.timeIntervalSince1970)
+        )
+        return try JSONEncoder.codexLocalSigningPayload.encode(payload)
+    }
+
+    func hasValidPairingProof() -> Bool {
+        guard let pairingProof,
+              let publicKeyData = Data(base64Encoded: pairingProof.publicKey),
+              let signatureData = Data(base64Encoded: pairingProof.signature),
+              let publicKey = try? P256.Signing.PublicKey(rawRepresentation: publicKeyData),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData),
+              let payloadData = try? signingPayloadData() else {
+            return false
+        }
+        return publicKey.isValidSignature(signature, for: payloadData)
+    }
+}
+
 struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var requestID: String
@@ -355,6 +400,14 @@ struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
     var approval: CodexApproval?
     var isFinal: Bool
     var summary: String
+}
+
+struct CodexLocalHistoryResponse: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var requestID: String
+    var companionDevice: CodexDevice
+    var sessions: [CodexHistorySession]
+    var generatedAt: Date
 }
 
 private struct CodexLocalSigningPayload: Codable {
@@ -380,17 +433,31 @@ private struct CodexLocalCancelSigningPayload: Codable {
     var requestedAtSeconds: Int64
 }
 
+private struct CodexLocalHistorySigningPayload: Codable {
+    var schemaVersion: Int
+    var requestID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var pairingCode: String
+    var limit: Int
+    var requestedAtSeconds: Int64
+}
+
 struct CodexLocalNetworkEnvelope: Codable, Sendable {
     var kind: Kind
     var request: CodexLocalTaskRequest?
     var cancelRequest: CodexLocalCancelRequest?
+    var historyRequest: CodexLocalHistoryRequest?
     var snapshot: CodexLocalTaskSnapshot?
+    var historyResponse: CodexLocalHistoryResponse?
     var errorMessage: String?
 
     enum Kind: String, Codable, Sendable {
         case createTask
         case cancelTask
+        case fetchHistory
         case taskSnapshot
+        case historySessions
         case error
     }
 }
@@ -550,7 +617,15 @@ struct CodexLocalTaskClient {
         request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
 
         try await connection.sendEnvelope(
-            CodexLocalNetworkEnvelope(kind: .createTask, request: request, cancelRequest: nil, snapshot: nil, errorMessage: nil)
+            CodexLocalNetworkEnvelope(
+                kind: .createTask,
+                request: request,
+                cancelRequest: nil,
+                historyRequest: nil,
+                snapshot: nil,
+                historyResponse: nil,
+                errorMessage: nil
+            )
         )
 
         let stream = CodexLocalTaskStream(
@@ -584,7 +659,15 @@ struct CodexLocalTaskClient {
         request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
 
         try await connection.sendEnvelope(
-            CodexLocalNetworkEnvelope(kind: .cancelTask, request: nil, cancelRequest: request, snapshot: nil, errorMessage: nil)
+            CodexLocalNetworkEnvelope(
+                kind: .cancelTask,
+                request: nil,
+                cancelRequest: request,
+                historyRequest: nil,
+                snapshot: nil,
+                historyResponse: nil,
+                errorMessage: nil
+            )
         )
 
         while true {
@@ -598,7 +681,60 @@ struct CodexLocalTaskClient {
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
-            case .createTask, .cancelTask:
+            case .createTask, .cancelTask, .fetchHistory, .historySessions:
+                break
+            }
+        }
+    }
+}
+
+struct CodexLocalHistoryClient {
+    func fetch(
+        limit: Int,
+        pairingCode: String,
+        from companion: CodexLocalCompanion
+    ) async throws -> CodexLocalHistoryResponse {
+        let connection = NWConnection(to: companion.endpoint, using: .tcp)
+        let reader = CodexLocalLineReader(connection: connection)
+        connection.start(queue: .global(qos: .userInitiated))
+        try await connection.waitUntilReady()
+
+        let requestedAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        var request = CodexLocalHistoryRequest(
+            schemaVersion: CodexLocalNetwork.schemaVersion,
+            requestID: UUID().uuidString,
+            sourceDeviceID: DeviceIdentity.id,
+            sourceDeviceName: await DeviceIdentity.displayName,
+            pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            pairingProof: nil,
+            limit: limit,
+            requestedAt: requestedAt
+        )
+        request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
+
+        try await connection.sendEnvelope(
+            CodexLocalNetworkEnvelope(
+                kind: .fetchHistory,
+                request: nil,
+                cancelRequest: nil,
+                historyRequest: request,
+                snapshot: nil,
+                historyResponse: nil,
+                errorMessage: nil
+            )
+        )
+
+        while true {
+            let envelope = try await reader.readEnvelope()
+            switch envelope.kind {
+            case .historySessions:
+                guard let response = envelope.historyResponse else { throw CodexLocalNetworkError.invalidRequest }
+                connection.cancel()
+                return response
+            case .error:
+                connection.cancel()
+                throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
+            case .createTask, .cancelTask, .fetchHistory, .taskSnapshot:
                 break
             }
         }
@@ -643,7 +779,7 @@ private final class CodexLocalTaskStream: @unchecked Sendable {
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
-            case .createTask, .cancelTask:
+            case .createTask, .cancelTask, .fetchHistory, .historySessions:
                 break
             }
         }
@@ -669,6 +805,7 @@ final class CodexLocalCompanionServer {
         @escaping @MainActor (CodexLocalTaskSnapshot) async -> Void
     ) async throws -> Void
     typealias CancelHandler = @MainActor (CodexLocalCancelRequest) async throws -> CodexLocalTaskSnapshot
+    typealias HistoryHandler = @MainActor (CodexLocalHistoryRequest) async throws -> CodexLocalHistoryResponse
 
     private(set) var isRunning = false
     private(set) var statusMessage: String?
@@ -677,6 +814,7 @@ final class CodexLocalCompanionServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var taskHandler: TaskHandler?
     @ObservationIgnored private var cancelHandler: CancelHandler?
+    @ObservationIgnored private var historyHandler: HistoryHandler?
 
     func start(
         deviceID: String,
@@ -684,7 +822,8 @@ final class CodexLocalCompanionServer {
         sandboxMode: CodexCLISandboxMode,
         supportsLocalCLI: Bool,
         handler: @escaping TaskHandler,
-        cancelHandler: @escaping CancelHandler
+        cancelHandler: @escaping CancelHandler,
+        historyHandler: @escaping HistoryHandler
     ) {
         guard listener == nil else { return }
         do {
@@ -703,6 +842,7 @@ final class CodexLocalCompanionServer {
             self.listener = listener
             self.taskHandler = handler
             self.cancelHandler = cancelHandler
+            self.historyHandler = historyHandler
             self.isRunning = true
             self.statusMessage = "Advertising local relay."
 
@@ -730,6 +870,7 @@ final class CodexLocalCompanionServer {
         listener = nil
         taskHandler = nil
         cancelHandler = nil
+        historyHandler = nil
         isRunning = false
         statusMessage = nil
     }
@@ -770,7 +911,15 @@ final class CodexLocalCompanionServer {
                 guard let taskHandler else { throw CodexLocalNetworkError.invalidRequest }
                 try await taskHandler(request) { snapshot in
                     try? await connection.sendEnvelope(
-                        CodexLocalNetworkEnvelope(kind: .taskSnapshot, request: nil, cancelRequest: nil, snapshot: snapshot, errorMessage: nil)
+                        CodexLocalNetworkEnvelope(
+                            kind: .taskSnapshot,
+                            request: nil,
+                            cancelRequest: nil,
+                            historyRequest: nil,
+                            snapshot: snapshot,
+                            historyResponse: nil,
+                            errorMessage: nil
+                        )
                     )
                 }
             case .cancelTask:
@@ -784,9 +933,38 @@ final class CodexLocalCompanionServer {
                 guard let cancelHandler else { throw CodexLocalNetworkError.invalidRequest }
                 let snapshot = try await cancelHandler(request)
                 try await connection.sendEnvelope(
-                    CodexLocalNetworkEnvelope(kind: .taskSnapshot, request: nil, cancelRequest: nil, snapshot: snapshot, errorMessage: nil)
+                    CodexLocalNetworkEnvelope(
+                        kind: .taskSnapshot,
+                        request: nil,
+                        cancelRequest: nil,
+                        historyRequest: nil,
+                        snapshot: snapshot,
+                        historyResponse: nil,
+                        errorMessage: nil
+                    )
                 )
-            case .taskSnapshot, .error:
+            case .fetchHistory:
+                guard let request = envelope.historyRequest,
+                      request.schemaVersion == CodexLocalNetwork.schemaVersion,
+                      request.limit > 0 else {
+                    throw CodexLocalNetworkError.invalidRequest
+                }
+
+                lastRequestSummary = "\(request.sourceDeviceName): history"
+                guard let historyHandler else { throw CodexLocalNetworkError.invalidRequest }
+                let response = try await historyHandler(request)
+                try await connection.sendEnvelope(
+                    CodexLocalNetworkEnvelope(
+                        kind: .historySessions,
+                        request: nil,
+                        cancelRequest: nil,
+                        historyRequest: nil,
+                        snapshot: nil,
+                        historyResponse: response,
+                        errorMessage: nil
+                    )
+                )
+            case .taskSnapshot, .historySessions, .error:
                 throw CodexLocalNetworkError.invalidRequest
             }
         } catch {
@@ -795,7 +973,9 @@ final class CodexLocalCompanionServer {
                     kind: .error,
                     request: nil,
                     cancelRequest: nil,
+                    historyRequest: nil,
                     snapshot: nil,
+                    historyResponse: nil,
                     errorMessage: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 )
             )

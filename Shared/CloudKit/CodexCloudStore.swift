@@ -777,6 +777,13 @@ final class CodexCloudStore {
         recordSyncSuccess(operation: "Local relay", includeHistory: false)
     }
 
+    func applyLocalHistoryResponse(_ response: CodexLocalHistoryResponse) {
+        upsertLocalDevice(response.companionDevice)
+        mergeHistorySessions(response.sessions)
+        lastErrorMessage = nil
+        recordSyncSuccess(operation: "Local history", includeHistory: true)
+    }
+
     func recordLocalNetworkError(_ message: String) {
         lastErrorMessage = message
     }
