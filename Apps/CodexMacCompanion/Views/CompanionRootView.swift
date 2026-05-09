@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct CompanionRootView: View {
+    private static let localSnapshotCacheLimit = 50
+
     var store: CodexCloudStore
     @Environment(\.colorScheme) private var colorScheme
     @State private var agent: CompanionAgent?
@@ -1420,7 +1422,7 @@ struct CompanionRootView: View {
                 isFinal: isFinal,
                 summary: summary
             )
-            latestLocalSnapshots[task.id] = snapshot
+            cacheLocalSnapshot(snapshot)
             store.applyLocalNetworkSnapshot(snapshot)
             await emit(snapshot)
             Task {
@@ -1620,12 +1622,24 @@ struct CompanionRootView: View {
             isFinal: true,
             summary: "Cancelled"
         )
-        latestLocalSnapshots[task.id] = snapshot
+        cacheLocalSnapshot(snapshot)
         store.applyLocalNetworkSnapshot(snapshot)
         Task {
             await store.mirrorLocalNetworkSnapshotToCloud(snapshot)
         }
         return snapshot
+    }
+
+    private func cacheLocalSnapshot(_ snapshot: CodexLocalTaskSnapshot) {
+        latestLocalSnapshots[snapshot.task.id] = snapshot
+
+        let cachedTaskIDs = latestLocalSnapshots.values
+            .sorted { $0.task.updatedAt > $1.task.updatedAt }
+            .map(\.task.id)
+        for taskID in cachedTaskIDs.dropFirst(Self.localSnapshotCacheLimit) where localCancellationFlags[taskID] == nil {
+            latestLocalSnapshots.removeValue(forKey: taskID)
+            localTaskSourceDeviceIDs.removeValue(forKey: taskID)
+        }
     }
 
     private func validateLocalCancellation(for request: CodexLocalCancelRequest) throws {
