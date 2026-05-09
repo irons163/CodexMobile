@@ -399,6 +399,7 @@ enum CodexLocalNetworkError: Error, LocalizedError {
     case invalidService
     case invalidRequest
     case connectionClosed
+    case connectionTimedOut(TimeInterval)
     case listenerUnavailable(String)
     case keyStoreUnavailable(String)
     case remoteError(String)
@@ -411,6 +412,8 @@ enum CodexLocalNetworkError: Error, LocalizedError {
             "The local relay request is not valid."
         case .connectionClosed:
             "The local relay connection closed before the task finished."
+        case .connectionTimedOut(let seconds):
+            "The local relay did not connect within \(Int(seconds)) seconds."
         case .listenerUnavailable(let message):
             "Local network listener is unavailable: \(message)"
         case .keyStoreUnavailable(let message):
@@ -830,9 +833,19 @@ private final class CodexLocalLineReader {
 }
 
 private extension NWConnection {
-    func waitUntilReady() async throws {
+    func waitUntilReady(timeoutSeconds: TimeInterval = 5) async throws {
         try await withCheckedThrowingContinuation { continuation in
             let box = CodexLocalVoidContinuationBox(continuation)
+            let timeoutSeconds = max(1, timeoutSeconds)
+            let timeoutItem = DispatchWorkItem { [weak self] in
+                if box.resume(throwing: CodexLocalNetworkError.connectionTimedOut(timeoutSeconds)) {
+                    self?.cancel()
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + timeoutSeconds,
+                execute: timeoutItem
+            )
             stateUpdateHandler = { state in
                 switch state {
                 case .ready:
@@ -893,28 +906,32 @@ private final class CodexLocalVoidContinuationBox: @unchecked Sendable {
         self.continuation = continuation
     }
 
-    func resume() {
+    @discardableResult
+    func resume() -> Bool {
         lock.lock()
         guard !didResume else {
             lock.unlock()
-            return
+            return false
         }
         didResume = true
         lock.unlock()
 
         continuation.resume()
+        return true
     }
 
-    func resume(throwing error: any Error) {
+    @discardableResult
+    func resume(throwing error: any Error) -> Bool {
         lock.lock()
         guard !didResume else {
             lock.unlock()
-            return
+            return false
         }
         didResume = true
         lock.unlock()
 
         continuation.resume(throwing: error)
+        return true
     }
 }
 
