@@ -1610,90 +1610,66 @@ struct CompanionRootView: View {
         )
     }
 
+    private struct LocalPairingValidationInput {
+        let sourceDeviceID: String
+        let pairingCode: String
+        let publicKey: String?
+        let hasValidPairingProof: Bool
+        let invalidSignatureMessage: String
+    }
+
     private func validateLocalPairing(for request: CodexLocalTaskRequest) throws -> Bool {
-        guard request.hasValidPairingProof(), let pairingProof = request.pairingProof else {
-            throw CodexLocalNetworkError.remoteError("Local request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code.")
-        }
-
-        let storedPublicKey = CodexLocalPairedControllerStore.publicKey(for: request.sourceDeviceID)
-        let normalizedPairingCode = CodexLocalNetwork.normalizedPairingCode(request.pairingCode)
-        let hasCurrentPairingCode = normalizedPairingCode.count == CodexLocalNetwork.pairingCodeLength
-            && normalizedPairingCode == localPairingCode
-
-        if let storedPublicKey {
-            guard storedPublicKey == pairingProof.publicKey else {
-                guard hasCurrentPairingCode else {
-                    throw CodexLocalNetworkError.remoteError("Local device key changed. Enter the current Mac pairing code to pair again.")
-                }
-                CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
-                refreshPairedLocalControllerCount()
-                localPairingCode = CodexLocalNetwork.makePairingCode()
-                return true
-            }
-            return false
-        }
-
-        guard hasCurrentPairingCode else {
-            throw CodexLocalNetworkError.remoteError("Local pairing code did not match. Enter the current code shown on the Mac companion.")
-        }
-
-        CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
-        refreshPairedLocalControllerCount()
-        localPairingCode = CodexLocalNetwork.makePairingCode()
-        return true
+        try validateLocalPairing(
+            LocalPairingValidationInput(
+                sourceDeviceID: request.sourceDeviceID,
+                pairingCode: request.pairingCode,
+                publicKey: request.pairingProof?.publicKey,
+                hasValidPairingProof: request.hasValidPairingProof(),
+                invalidSignatureMessage: "Local request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code."
+            )
+        )
     }
 
     private func validateLocalPairing(for request: CodexLocalHistoryRequest) throws -> Bool {
-        guard request.hasValidPairingProof(), let pairingProof = request.pairingProof else {
-            throw CodexLocalNetworkError.remoteError("Local history request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code.")
-        }
-
-        let storedPublicKey = CodexLocalPairedControllerStore.publicKey(for: request.sourceDeviceID)
-        let normalizedPairingCode = CodexLocalNetwork.normalizedPairingCode(request.pairingCode)
-        let hasCurrentPairingCode = normalizedPairingCode.count == CodexLocalNetwork.pairingCodeLength
-            && normalizedPairingCode == localPairingCode
-
-        if let storedPublicKey {
-            guard storedPublicKey == pairingProof.publicKey else {
-                guard hasCurrentPairingCode else {
-                    throw CodexLocalNetworkError.remoteError("Local device key changed. Enter the current Mac pairing code to pair again.")
-                }
-                CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
-                refreshPairedLocalControllerCount()
-                localPairingCode = CodexLocalNetwork.makePairingCode()
-                return true
-            }
-            return false
-        }
-
-        guard hasCurrentPairingCode else {
-            throw CodexLocalNetworkError.remoteError("Local pairing code did not match. Enter the current code shown on the Mac companion.")
-        }
-
-        CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
-        refreshPairedLocalControllerCount()
-        localPairingCode = CodexLocalNetwork.makePairingCode()
-        return true
+        try validateLocalPairing(
+            LocalPairingValidationInput(
+                sourceDeviceID: request.sourceDeviceID,
+                pairingCode: request.pairingCode,
+                publicKey: request.pairingProof?.publicKey,
+                hasValidPairingProof: request.hasValidPairingProof(),
+                invalidSignatureMessage: "Local history request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code."
+            )
+        )
     }
 
     private func validateLocalPairing(for request: CodexLocalTranscriptRequest) throws -> Bool {
-        guard request.hasValidPairingProof(), let pairingProof = request.pairingProof else {
-            throw CodexLocalNetworkError.remoteError("Local transcript request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code.")
+        try validateLocalPairing(
+            LocalPairingValidationInput(
+                sourceDeviceID: request.sourceDeviceID,
+                pairingCode: request.pairingCode,
+                publicKey: request.pairingProof?.publicKey,
+                hasValidPairingProof: request.hasValidPairingProof(),
+                invalidSignatureMessage: "Local transcript request signature could not be verified. Reset pairing on the controller and enter the current Mac pairing code."
+            )
+        )
+    }
+
+    private func validateLocalPairing(_ input: LocalPairingValidationInput) throws -> Bool {
+        guard input.hasValidPairingProof, let publicKey = input.publicKey else {
+            throw CodexLocalNetworkError.remoteError(input.invalidSignatureMessage)
         }
 
-        let storedPublicKey = CodexLocalPairedControllerStore.publicKey(for: request.sourceDeviceID)
-        let normalizedPairingCode = CodexLocalNetwork.normalizedPairingCode(request.pairingCode)
+        let storedPublicKey = CodexLocalPairedControllerStore.publicKey(for: input.sourceDeviceID)
+        let normalizedPairingCode = CodexLocalNetwork.normalizedPairingCode(input.pairingCode)
         let hasCurrentPairingCode = normalizedPairingCode.count == CodexLocalNetwork.pairingCodeLength
             && normalizedPairingCode == localPairingCode
 
         if let storedPublicKey {
-            guard storedPublicKey == pairingProof.publicKey else {
+            guard storedPublicKey == publicKey else {
                 guard hasCurrentPairingCode else {
                     throw CodexLocalNetworkError.remoteError("Local device key changed. Enter the current Mac pairing code to pair again.")
                 }
-                CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
-                refreshPairedLocalControllerCount()
-                localPairingCode = CodexLocalNetwork.makePairingCode()
+                registerLocalPairingPublicKey(publicKey, sourceDeviceID: input.sourceDeviceID)
                 return true
             }
             return false
@@ -1703,10 +1679,14 @@ struct CompanionRootView: View {
             throw CodexLocalNetworkError.remoteError("Local pairing code did not match. Enter the current code shown on the Mac companion.")
         }
 
-        CodexLocalPairedControllerStore.setPublicKey(pairingProof.publicKey, for: request.sourceDeviceID)
+        registerLocalPairingPublicKey(publicKey, sourceDeviceID: input.sourceDeviceID)
+        return true
+    }
+
+    private func registerLocalPairingPublicKey(_ publicKey: String, sourceDeviceID: String) {
+        CodexLocalPairedControllerStore.setPublicKey(publicKey, for: sourceDeviceID)
         refreshPairedLocalControllerCount()
         localPairingCode = CodexLocalNetwork.makePairingCode()
-        return true
     }
 
     private func cancelLocalNetworkTask(_ request: CodexLocalCancelRequest) async throws -> CodexLocalTaskSnapshot {
