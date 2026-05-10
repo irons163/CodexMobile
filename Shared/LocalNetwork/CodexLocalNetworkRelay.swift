@@ -13,6 +13,8 @@ enum CodexLocalNetwork {
     private static let sandboxTXTKey = "sandbox"
     private static let signedTXTKey = "signed"
     private static let localCLIKey = "localCLI"
+    private static let historyTXTKey = "history"
+    private static let transcriptTXTKey = "transcript"
 
     static func serviceName(deviceID: String) -> String {
         servicePrefix + deviceID
@@ -35,14 +37,18 @@ enum CodexLocalNetwork {
     static func txtRecord(
         executionMode: CodexExecutionMode,
         sandboxMode: CodexCLISandboxMode,
-        supportsLocalCLI: Bool
+        supportsLocalCLI: Bool,
+        supportsHistorySync: Bool,
+        supportsTranscriptSync: Bool
     ) -> NWTXTRecord {
         NWTXTRecord([
             schemaTXTKey: String(schemaVersion),
             modeTXTKey: executionMode.rawValue,
             sandboxTXTKey: sandboxMode.rawValue,
             signedTXTKey: "1",
-            localCLIKey: supportsLocalCLI ? "1" : "0"
+            localCLIKey: supportsLocalCLI ? "1" : "0",
+            historyTXTKey: supportsHistorySync ? "1" : "0",
+            transcriptTXTKey: supportsTranscriptSync ? "1" : "0"
         ])
     }
 
@@ -52,7 +58,9 @@ enum CodexLocalNetwork {
         return CodexLocalServiceMetadata(
             executionMode: dictionary[modeTXTKey].flatMap(CodexExecutionMode.init(rawValue:)),
             sandboxMode: dictionary[sandboxTXTKey].flatMap(CodexCLISandboxMode.init(rawValue:)),
-            supportsLocalCLI: dictionary[localCLIKey] == "1"
+            supportsLocalCLI: dictionary[localCLIKey] == "1",
+            supportsHistorySync: dictionary[historyTXTKey] == "1",
+            supportsTranscriptSync: dictionary[transcriptTXTKey] == "1"
         )
     }
 }
@@ -61,6 +69,8 @@ struct CodexLocalServiceMetadata: Hashable {
     var executionMode: CodexExecutionMode?
     var sandboxMode: CodexCLISandboxMode?
     var supportsLocalCLI: Bool
+    var supportsHistorySync: Bool
+    var supportsTranscriptSync: Bool
 }
 
 enum CodexLocalPairingStore {
@@ -235,6 +245,8 @@ struct CodexLocalCompanion: Identifiable, Hashable {
     var executionMode: CodexExecutionMode?
     var sandboxMode: CodexCLISandboxMode?
     var supportsLocalCLI: Bool
+    var supportsHistorySync: Bool
+    var supportsTranscriptSync: Bool
 
     var supportsImmediateLocalTasks: Bool {
         executionMode != .codexCLI
@@ -258,6 +270,12 @@ struct CodexLocalCompanion: Identifiable, Hashable {
         }
         if supportsLocalCLI {
             capabilities.append("task.relay.local.codex-cli")
+        }
+        if supportsHistorySync {
+            capabilities.append("history.sync.local.metadata")
+        }
+        if supportsTranscriptSync {
+            capabilities.append("history.sync.local.transcript")
         }
         return CodexDevice(
             id: id,
@@ -644,7 +662,9 @@ final class CodexLocalCompanionBrowser {
                 discoveredAt: Date(),
                 executionMode: serviceMetadata?.executionMode,
                 sandboxMode: serviceMetadata?.sandboxMode,
-                supportsLocalCLI: serviceMetadata?.supportsLocalCLI ?? false
+                supportsLocalCLI: serviceMetadata?.supportsLocalCLI ?? false,
+                supportsHistorySync: serviceMetadata?.supportsHistorySync ?? false,
+                supportsTranscriptSync: serviceMetadata?.supportsTranscriptSync ?? false
             )
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -956,6 +976,8 @@ final class CodexLocalCompanionServer {
         executionMode: CodexExecutionMode,
         sandboxMode: CodexCLISandboxMode,
         supportsLocalCLI: Bool,
+        supportsHistorySync: Bool,
+        supportsTranscriptSync: Bool,
         handler: @escaping TaskHandler,
         cancelHandler: @escaping CancelHandler,
         historyHandler: @escaping HistoryHandler,
@@ -972,7 +994,9 @@ final class CodexLocalCompanionServer {
                 txtRecord: CodexLocalNetwork.txtRecord(
                     executionMode: executionMode,
                     sandboxMode: sandboxMode,
-                    supportsLocalCLI: supportsLocalCLI
+                    supportsLocalCLI: supportsLocalCLI,
+                    supportsHistorySync: supportsHistorySync,
+                    supportsTranscriptSync: supportsTranscriptSync
                 )
             )
             self.listener = listener

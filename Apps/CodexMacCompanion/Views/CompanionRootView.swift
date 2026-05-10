@@ -547,7 +547,9 @@ struct CompanionRootView: View {
             deviceID: store.currentDeviceID,
             executionMode: executorConfiguration.executionMode,
             sandboxMode: executorConfiguration.sandboxMode,
-            supportsLocalCLI: supportsLocalCodexCLIRelay
+            supportsLocalCLI: supportsLocalCodexCLIRelay,
+            supportsHistorySync: true,
+            supportsTranscriptSync: true
         ) { request, emit in
             try await runLocalNetworkTask(request, emit: emit)
         } cancelHandler: { request in

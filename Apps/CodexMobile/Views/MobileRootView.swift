@@ -78,7 +78,7 @@ struct MobileRootView: View {
     }
 
     private var localHistoryCompanion: CodexLocalCompanion? {
-        localBrowser.companions.first
+        localBrowser.companions.first(where: \.supportsHistorySync)
     }
 
     private var isLocalHistoryPairingRequired: Bool {
@@ -1599,7 +1599,7 @@ private struct HistorySessionDetailView: View {
     }
 
     private var localTranscriptCompanion: CodexLocalCompanion? {
-        localCompanions.first { $0.id == session.sourceDeviceID }
+        localCompanions.first { $0.id == session.sourceDeviceID && $0.supportsTranscriptSync }
     }
 
     private var isLocalTranscriptPairingRequired: Bool {
@@ -2275,6 +2275,14 @@ private struct LocalRelayStatusCard: View {
         companions.filter(\.supportsLocalCLI).count
     }
 
+    private var historyCount: Int {
+        companions.filter(\.supportsHistorySync).count
+    }
+
+    private var transcriptCount: Int {
+        companions.filter(\.supportsTranscriptSync).count
+    }
+
     private var title: String {
         if localCount == 0 {
             return "Local relay"
@@ -2292,8 +2300,10 @@ private struct LocalRelayStatusCard: View {
         if localCount > 0 {
             let dryRunText = dryRunCount == 0 ? nil : "\(dryRunCount) dry-run"
             let cliText = cliCount == 0 ? nil : "\(cliCount) CLI"
-            let modeText = [dryRunText, cliText].compactMap(\.self).joined(separator: ", ")
-            return "\(localCount) Mac companion\(localCount == 1 ? "" : "s") reachable on this network\(modeText.isEmpty ? "" : ": \(modeText)"). New tasks can use signed LAN when available, then fall back to CloudKit."
+            let historyText = historyCount == 0 ? nil : "\(historyCount) history"
+            let transcriptText = transcriptCount == 0 ? nil : "\(transcriptCount) transcript"
+            let modeText = [dryRunText, cliText, historyText, transcriptText].compactMap(\.self).joined(separator: ", ")
+            return "\(localCount) Mac companion\(localCount == 1 ? "" : "s") reachable on this network\(modeText.isEmpty ? "" : ": \(modeText)"). New tasks and supported history loads can use signed LAN when available, then fall back to CloudKit."
         }
         return statusMessage ?? "Looking for Mac companions advertised on this Wi-Fi network."
     }
