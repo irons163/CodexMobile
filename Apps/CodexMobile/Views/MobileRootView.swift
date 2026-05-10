@@ -366,7 +366,11 @@ struct MobileRootView: View {
     @ViewBuilder
     private var detailPane: some View {
         if let selectedHistorySession {
-            HistorySessionDetailView(session: selectedHistorySession, store: store) { session in
+            HistorySessionDetailView(
+                session: selectedHistorySession,
+                store: store,
+                localCompanions: localBrowser.companions
+            ) { session in
                 showComposer(workspaceAlias: session.workspaceDisplayName)
             }
         } else if let selectedHistoryProject {
@@ -1487,12 +1491,14 @@ private struct HistorySessionDetailView: View {
 
     let session: CodexHistorySession
     let store: CodexCloudStore
+    let localCompanions: [CodexLocalCompanion]
     let newTask: (CodexHistorySession) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("Mobile.messageDensity") private var messageDensityRaw = MobileMessageDensity.compact.rawValue
     @AppStorage("Mobile.transcriptFontSize") private var transcriptFontSizeRaw = MobileTranscriptFontSize.standard.rawValue
     @AppStorage("Mobile.language") private var languageRaw = MobileLanguage.system.rawValue
     @State private var isLoadingTranscript = false
+    @State private var localTranscriptPairingCode = ""
     @State private var transcriptErrorMessage: String?
     @State private var transcriptSearchText = ""
     @State private var visibleTranscriptItemLimit = Self.transcriptPageSize
@@ -1520,8 +1526,15 @@ private struct HistorySessionDetailView: View {
         }
         .onChange(of: session.id) { _, _ in
             transcriptSearchText = ""
+            localTranscriptPairingCode = ""
             visibleTranscriptItemLimit = Self.transcriptPageSize
             expandedTranscriptItemIDs = []
+        }
+        .onChange(of: localTranscriptPairingCode) { _, newValue in
+            let normalized = CodexLocalNetwork.normalizedPairingCode(newValue)
+            if normalized != newValue {
+                localTranscriptPairingCode = normalized
+            }
         }
         .onChange(of: trimmedTranscriptSearchText) { _, _ in
             visibleTranscriptItemLimit = Self.transcriptPageSize
@@ -1583,6 +1596,25 @@ private struct HistorySessionDetailView: View {
 
     private var copy: MobileCopy {
         MobileCopy(rawLanguage: languageRaw)
+    }
+
+    private var localTranscriptCompanion: CodexLocalCompanion? {
+        localCompanions.first { $0.id == session.sourceDeviceID }
+    }
+
+    private var isLocalTranscriptPairingRequired: Bool {
+        guard let localTranscriptCompanion else { return false }
+        return !CodexLocalPairingStore.isTrustedKeyRegistered(for: localTranscriptCompanion.id)
+    }
+
+    private var normalizedLocalTranscriptPairingCode: String {
+        CodexLocalNetwork.normalizedPairingCode(localTranscriptPairingCode)
+    }
+
+    private var canLoadLocalTranscript: Bool {
+        !isLoadingTranscript
+            && localTranscriptCompanion != nil
+            && (!isLocalTranscriptPairingRequired || normalizedLocalTranscriptPairingCode.count == CodexLocalNetwork.pairingCodeLength)
     }
 
     private var header: some View {
@@ -1712,6 +1744,8 @@ private struct HistorySessionDetailView: View {
                     Label(copy.text(.checkTranscriptAgain), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
+
+                localTranscriptControls
             }
         } else if transcriptItems.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -1720,6 +1754,8 @@ private struct HistorySessionDetailView: View {
                 Text(copy.text(.metadataOnlySessionBody))
                     .font(.subheadline)
                 .foregroundStyle(.secondary)
+
+                localTranscriptControls
             }
         } else {
             VStack(alignment: .leading, spacing: messageDensity.transcriptSpacing) {
@@ -1790,6 +1826,48 @@ private struct HistorySessionDetailView: View {
         .controlSize(.small)
     }
 
+    @ViewBuilder
+    private var localTranscriptControls: some View {
+        if let localTranscriptCompanion {
+            VStack(alignment: .leading, spacing: 10) {
+                Divider()
+                    .padding(.vertical, 2)
+
+                Label("\(localTranscriptCompanion.name) can provide this transcript over LAN", systemImage: "bolt.horizontal.icloud.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.green)
+
+                if isLocalTranscriptPairingRequired {
+                    Text("Enter the 6-digit pairing code shown in the Mac companion before loading the transcript over signed LAN.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    TextField("000000", text: $localTranscriptPairingCode)
+                        .font(.system(size: 22, weight: .bold, design: .monospaced))
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                        .background(MobileTheme.insetBackground(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                Button {
+                    Task { await loadTranscriptOverLAN(reportsErrors: true) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isLoadingTranscript {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Label(isLoadingTranscript ? "Loading over LAN" : "Load over LAN", systemImage: "bolt.horizontal")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canLoadLocalTranscript)
+            }
+        }
+    }
+
     private var transcriptSummaryText: String {
         if isFilteringTranscript {
             "Showing \(visibleTranscriptItems.count) collapsed rows from \(filteredTranscriptItems.count) matches."
@@ -1843,14 +1921,54 @@ private struct HistorySessionDetailView: View {
 
     private func loadTranscript(force: Bool = false) async {
         transcriptErrorMessage = nil
-        guard session.hasImportedFullTranscript else { return }
         guard force || transcriptItems.isEmpty else { return }
+
+        if localTranscriptCompanion != nil, !isLocalTranscriptPairingRequired {
+            let didLoadLocally = await loadTranscriptOverLAN(reportsErrors: false)
+            if didLoadLocally {
+                return
+            }
+        }
+
+        guard session.hasImportedFullTranscript else { return }
         isLoadingTranscript = true
         let didLoad = await store.syncHistoryTranscript(for: session)
         isLoadingTranscript = false
 
         if !didLoad, store.transcriptItems(for: session.id).isEmpty {
             transcriptErrorMessage = store.lastErrorMessage ?? "Could not load the transcript right now."
+        }
+    }
+
+    @discardableResult
+    private func loadTranscriptOverLAN(reportsErrors: Bool) async -> Bool {
+        guard let localTranscriptCompanion else { return false }
+        if isLocalTranscriptPairingRequired,
+           normalizedLocalTranscriptPairingCode.count < CodexLocalNetwork.pairingCodeLength {
+            if reportsErrors {
+                transcriptErrorMessage = "Enter the 6-digit pairing code shown in the Mac companion to load this transcript over LAN."
+            }
+            return false
+        }
+
+        isLoadingTranscript = true
+        defer { isLoadingTranscript = false }
+
+        do {
+            let response = try await CodexLocalTranscriptClient().fetch(
+                session: session,
+                pairingCode: isLocalTranscriptPairingRequired ? normalizedLocalTranscriptPairingCode : "",
+                from: localTranscriptCompanion
+            )
+            store.applyLocalTranscriptResponse(response)
+            CodexLocalPairingStore.markTrustedKeyRegistered(for: localTranscriptCompanion.id)
+            localTranscriptPairingCode = ""
+            transcriptErrorMessage = nil
+            return true
+        } catch {
+            guard reportsErrors else { return false }
+            transcriptErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            return false
         }
     }
 

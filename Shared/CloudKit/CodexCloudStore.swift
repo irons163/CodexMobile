@@ -784,6 +784,15 @@ final class CodexCloudStore {
         recordSyncSuccess(operation: "Local history", includeHistory: true)
     }
 
+    func applyLocalTranscriptResponse(_ response: CodexLocalTranscriptResponse) {
+        upsertLocalDevice(response.companionDevice)
+        mergeHistorySessions([response.session])
+        let decodedItems = Self.decodeTranscriptItems(from: response.chunks)
+        mergeHistoryTranscriptChunks(response.chunks, replacing: response.session.id, decodedItems: decodedItems)
+        lastErrorMessage = nil
+        recordSyncSuccess(operation: "Local transcript", includeHistory: true)
+    }
+
     func recordLocalNetworkError(_ message: String) {
         lastErrorMessage = message
     }

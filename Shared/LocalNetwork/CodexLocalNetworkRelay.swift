@@ -124,6 +124,15 @@ enum CodexLocalPairingStore {
         )
     }
 
+    static func proof(for request: CodexLocalTranscriptRequest, companionID: String) throws -> CodexLocalPairingProof {
+        let privateKey = try privateKey(for: companionID)
+        let signature = try privateKey.signature(for: request.signingPayloadData())
+        return CodexLocalPairingProof(
+            publicKey: privateKey.publicKey.rawRepresentation.base64EncodedString(),
+            signature: signature.derRepresentation.base64EncodedString()
+        )
+    }
+
     private static func privateKey(for deviceID: String) throws -> P256.Signing.PrivateKey {
         if let data = try loadPrivateKeyData(for: deviceID) {
             return try P256.Signing.PrivateKey(rawRepresentation: data)
@@ -391,6 +400,44 @@ struct CodexLocalHistoryRequest: Codable, Hashable, Sendable {
     }
 }
 
+struct CodexLocalTranscriptRequest: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var requestID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var pairingCode: String
+    var pairingProof: CodexLocalPairingProof?
+    var sessionID: String
+    var codexSessionID: String
+    var requestedAt: Date
+
+    func signingPayloadData() throws -> Data {
+        let payload = CodexLocalTranscriptSigningPayload(
+            schemaVersion: schemaVersion,
+            requestID: requestID,
+            sourceDeviceID: sourceDeviceID,
+            sourceDeviceName: sourceDeviceName,
+            pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            sessionID: sessionID,
+            codexSessionID: codexSessionID,
+            requestedAtSeconds: Int64(requestedAt.timeIntervalSince1970)
+        )
+        return try JSONEncoder.codexLocalSigningPayload.encode(payload)
+    }
+
+    func hasValidPairingProof() -> Bool {
+        guard let pairingProof,
+              let publicKeyData = Data(base64Encoded: pairingProof.publicKey),
+              let signatureData = Data(base64Encoded: pairingProof.signature),
+              let publicKey = try? P256.Signing.PublicKey(rawRepresentation: publicKeyData),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData),
+              let payloadData = try? signingPayloadData() else {
+            return false
+        }
+        return publicKey.isValidSignature(signature, for: payloadData)
+    }
+}
+
 struct CodexLocalTaskSnapshot: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var requestID: String
@@ -407,6 +454,15 @@ struct CodexLocalHistoryResponse: Codable, Hashable, Sendable {
     var requestID: String
     var companionDevice: CodexDevice
     var sessions: [CodexHistorySession]
+    var generatedAt: Date
+}
+
+struct CodexLocalTranscriptResponse: Codable, Hashable, Sendable {
+    var schemaVersion: Int
+    var requestID: String
+    var companionDevice: CodexDevice
+    var session: CodexHistorySession
+    var chunks: [CodexHistoryTranscriptChunk]
     var generatedAt: Date
 }
 
@@ -443,21 +499,36 @@ private struct CodexLocalHistorySigningPayload: Codable {
     var requestedAtSeconds: Int64
 }
 
+private struct CodexLocalTranscriptSigningPayload: Codable {
+    var schemaVersion: Int
+    var requestID: String
+    var sourceDeviceID: String
+    var sourceDeviceName: String
+    var pairingCode: String
+    var sessionID: String
+    var codexSessionID: String
+    var requestedAtSeconds: Int64
+}
+
 struct CodexLocalNetworkEnvelope: Codable, Sendable {
     var kind: Kind
     var request: CodexLocalTaskRequest?
     var cancelRequest: CodexLocalCancelRequest?
     var historyRequest: CodexLocalHistoryRequest?
+    var transcriptRequest: CodexLocalTranscriptRequest?
     var snapshot: CodexLocalTaskSnapshot?
     var historyResponse: CodexLocalHistoryResponse?
+    var transcriptResponse: CodexLocalTranscriptResponse?
     var errorMessage: String?
 
     enum Kind: String, Codable, Sendable {
         case createTask
         case cancelTask
         case fetchHistory
+        case fetchTranscript
         case taskSnapshot
         case historySessions
+        case transcriptChunks
         case error
     }
 }
@@ -622,8 +693,10 @@ struct CodexLocalTaskClient {
                 request: request,
                 cancelRequest: nil,
                 historyRequest: nil,
+                transcriptRequest: nil,
                 snapshot: nil,
                 historyResponse: nil,
+                transcriptResponse: nil,
                 errorMessage: nil
             )
         )
@@ -664,8 +737,10 @@ struct CodexLocalTaskClient {
                 request: nil,
                 cancelRequest: request,
                 historyRequest: nil,
+                transcriptRequest: nil,
                 snapshot: nil,
                 historyResponse: nil,
+                transcriptResponse: nil,
                 errorMessage: nil
             )
         )
@@ -681,7 +756,7 @@ struct CodexLocalTaskClient {
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
-            case .createTask, .cancelTask, .fetchHistory, .historySessions:
+            case .createTask, .cancelTask, .fetchHistory, .fetchTranscript, .historySessions, .transcriptChunks:
                 break
             }
         }
@@ -718,8 +793,10 @@ struct CodexLocalHistoryClient {
                 request: nil,
                 cancelRequest: nil,
                 historyRequest: request,
+                transcriptRequest: nil,
                 snapshot: nil,
                 historyResponse: nil,
+                transcriptResponse: nil,
                 errorMessage: nil
             )
         )
@@ -734,7 +811,63 @@ struct CodexLocalHistoryClient {
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
-            case .createTask, .cancelTask, .fetchHistory, .taskSnapshot:
+            case .createTask, .cancelTask, .fetchHistory, .fetchTranscript, .taskSnapshot, .transcriptChunks:
+                break
+            }
+        }
+    }
+}
+
+struct CodexLocalTranscriptClient {
+    func fetch(
+        session: CodexHistorySession,
+        pairingCode: String,
+        from companion: CodexLocalCompanion
+    ) async throws -> CodexLocalTranscriptResponse {
+        let connection = NWConnection(to: companion.endpoint, using: .tcp)
+        let reader = CodexLocalLineReader(connection: connection)
+        connection.start(queue: .global(qos: .userInitiated))
+        try await connection.waitUntilReady()
+
+        let requestedAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        var request = CodexLocalTranscriptRequest(
+            schemaVersion: CodexLocalNetwork.schemaVersion,
+            requestID: UUID().uuidString,
+            sourceDeviceID: DeviceIdentity.id,
+            sourceDeviceName: await DeviceIdentity.displayName,
+            pairingCode: CodexLocalNetwork.normalizedPairingCode(pairingCode),
+            pairingProof: nil,
+            sessionID: session.id,
+            codexSessionID: session.codexSessionID,
+            requestedAt: requestedAt
+        )
+        request.pairingProof = try CodexLocalPairingStore.proof(for: request, companionID: companion.id)
+
+        try await connection.sendEnvelope(
+            CodexLocalNetworkEnvelope(
+                kind: .fetchTranscript,
+                request: nil,
+                cancelRequest: nil,
+                historyRequest: nil,
+                transcriptRequest: request,
+                snapshot: nil,
+                historyResponse: nil,
+                transcriptResponse: nil,
+                errorMessage: nil
+            )
+        )
+
+        while true {
+            let envelope = try await reader.readEnvelope()
+            switch envelope.kind {
+            case .transcriptChunks:
+                guard let response = envelope.transcriptResponse else { throw CodexLocalNetworkError.invalidRequest }
+                connection.cancel()
+                return response
+            case .error:
+                connection.cancel()
+                throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
+            case .createTask, .cancelTask, .fetchHistory, .fetchTranscript, .taskSnapshot, .historySessions:
                 break
             }
         }
@@ -779,7 +912,7 @@ private final class CodexLocalTaskStream: @unchecked Sendable {
             case .error:
                 connection.cancel()
                 throw CodexLocalNetworkError.remoteError(envelope.errorMessage ?? "Local companion returned an error.")
-            case .createTask, .cancelTask, .fetchHistory, .historySessions:
+            case .createTask, .cancelTask, .fetchHistory, .fetchTranscript, .historySessions, .transcriptChunks:
                 break
             }
         }
@@ -806,6 +939,7 @@ final class CodexLocalCompanionServer {
     ) async throws -> Void
     typealias CancelHandler = @MainActor (CodexLocalCancelRequest) async throws -> CodexLocalTaskSnapshot
     typealias HistoryHandler = @MainActor (CodexLocalHistoryRequest) async throws -> CodexLocalHistoryResponse
+    typealias TranscriptHandler = @MainActor (CodexLocalTranscriptRequest) async throws -> CodexLocalTranscriptResponse
 
     private(set) var isRunning = false
     private(set) var statusMessage: String?
@@ -815,6 +949,7 @@ final class CodexLocalCompanionServer {
     @ObservationIgnored private var taskHandler: TaskHandler?
     @ObservationIgnored private var cancelHandler: CancelHandler?
     @ObservationIgnored private var historyHandler: HistoryHandler?
+    @ObservationIgnored private var transcriptHandler: TranscriptHandler?
 
     func start(
         deviceID: String,
@@ -823,7 +958,8 @@ final class CodexLocalCompanionServer {
         supportsLocalCLI: Bool,
         handler: @escaping TaskHandler,
         cancelHandler: @escaping CancelHandler,
-        historyHandler: @escaping HistoryHandler
+        historyHandler: @escaping HistoryHandler,
+        transcriptHandler: @escaping TranscriptHandler
     ) {
         guard listener == nil else { return }
         do {
@@ -843,6 +979,7 @@ final class CodexLocalCompanionServer {
             self.taskHandler = handler
             self.cancelHandler = cancelHandler
             self.historyHandler = historyHandler
+            self.transcriptHandler = transcriptHandler
             self.isRunning = true
             self.statusMessage = "Advertising local relay."
 
@@ -871,6 +1008,7 @@ final class CodexLocalCompanionServer {
         taskHandler = nil
         cancelHandler = nil
         historyHandler = nil
+        transcriptHandler = nil
         isRunning = false
         statusMessage = nil
     }
@@ -916,8 +1054,10 @@ final class CodexLocalCompanionServer {
                             request: nil,
                             cancelRequest: nil,
                             historyRequest: nil,
+                            transcriptRequest: nil,
                             snapshot: snapshot,
                             historyResponse: nil,
+                            transcriptResponse: nil,
                             errorMessage: nil
                         )
                     )
@@ -938,8 +1078,10 @@ final class CodexLocalCompanionServer {
                         request: nil,
                         cancelRequest: nil,
                         historyRequest: nil,
+                        transcriptRequest: nil,
                         snapshot: snapshot,
                         historyResponse: nil,
+                        transcriptResponse: nil,
                         errorMessage: nil
                     )
                 )
@@ -959,12 +1101,38 @@ final class CodexLocalCompanionServer {
                         request: nil,
                         cancelRequest: nil,
                         historyRequest: nil,
+                        transcriptRequest: nil,
                         snapshot: nil,
                         historyResponse: response,
+                        transcriptResponse: nil,
                         errorMessage: nil
                     )
                 )
-            case .taskSnapshot, .historySessions, .error:
+            case .fetchTranscript:
+                guard let request = envelope.transcriptRequest,
+                      request.schemaVersion == CodexLocalNetwork.schemaVersion,
+                      !request.sessionID.isEmpty,
+                      !request.codexSessionID.isEmpty else {
+                    throw CodexLocalNetworkError.invalidRequest
+                }
+
+                lastRequestSummary = "\(request.sourceDeviceName): transcript"
+                guard let transcriptHandler else { throw CodexLocalNetworkError.invalidRequest }
+                let response = try await transcriptHandler(request)
+                try await connection.sendEnvelope(
+                    CodexLocalNetworkEnvelope(
+                        kind: .transcriptChunks,
+                        request: nil,
+                        cancelRequest: nil,
+                        historyRequest: nil,
+                        transcriptRequest: nil,
+                        snapshot: nil,
+                        historyResponse: nil,
+                        transcriptResponse: response,
+                        errorMessage: nil
+                    )
+                )
+            case .taskSnapshot, .historySessions, .transcriptChunks, .error:
                 throw CodexLocalNetworkError.invalidRequest
             }
         } catch {
@@ -974,8 +1142,10 @@ final class CodexLocalCompanionServer {
                     request: nil,
                     cancelRequest: nil,
                     historyRequest: nil,
+                    transcriptRequest: nil,
                     snapshot: nil,
                     historyResponse: nil,
+                    transcriptResponse: nil,
                     errorMessage: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 )
             )
