@@ -56,6 +56,7 @@ enum CodexLocalNetwork {
         guard case .bonjour(let txtRecord) = metadata else { return nil }
         let dictionary = txtRecord.dictionary
         return CodexLocalServiceMetadata(
+            schemaVersion: dictionary[schemaTXTKey].flatMap(Int.init),
             executionMode: dictionary[modeTXTKey].flatMap(CodexExecutionMode.init(rawValue:)),
             sandboxMode: dictionary[sandboxTXTKey].flatMap(CodexCLISandboxMode.init(rawValue:)),
             supportsLocalCLI: dictionary[localCLIKey] == "1",
@@ -66,6 +67,7 @@ enum CodexLocalNetwork {
 }
 
 struct CodexLocalServiceMetadata: Hashable {
+    var schemaVersion: Int?
     var executionMode: CodexExecutionMode?
     var sandboxMode: CodexCLISandboxMode?
     var supportsLocalCLI: Bool
@@ -242,18 +244,27 @@ struct CodexLocalCompanion: Identifiable, Hashable {
     var name: String
     var endpoint: NWEndpoint
     var discoveredAt: Date
+    var schemaVersion: Int?
     var executionMode: CodexExecutionMode?
     var sandboxMode: CodexCLISandboxMode?
     var supportsLocalCLI: Bool
     var supportsHistorySync: Bool
     var supportsTranscriptSync: Bool
 
+    var supportsCompatibleSchema: Bool {
+        schemaVersion == CodexLocalNetwork.schemaVersion
+    }
+
     var supportsImmediateLocalTasks: Bool {
-        executionMode != .codexCLI
+        supportsCompatibleSchema && executionMode != .codexCLI
     }
 
     var localRelayStatusText: String {
-        switch executionMode {
+        guard supportsCompatibleSchema else {
+            return "Local companion uses an incompatible LAN protocol. Update both apps before using signed LAN."
+        }
+
+        return switch executionMode {
         case .dryRun:
             "LAN dry-run ready. Signed requests run before CloudKit."
         case .codexCLI:
@@ -655,16 +666,18 @@ final class CodexLocalCompanionBrowser {
             }
             let serviceMetadata = CodexLocalNetwork.serviceMetadata(from: result.metadata)
 
+            let supportsCompatibleSchema = serviceMetadata?.schemaVersion == CodexLocalNetwork.schemaVersion
             return CodexLocalCompanion(
                 id: deviceID,
                 name: "Local Mac \(deviceID.prefix(6))",
                 endpoint: result.endpoint,
                 discoveredAt: Date(),
+                schemaVersion: serviceMetadata?.schemaVersion,
                 executionMode: serviceMetadata?.executionMode,
                 sandboxMode: serviceMetadata?.sandboxMode,
-                supportsLocalCLI: serviceMetadata?.supportsLocalCLI ?? false,
-                supportsHistorySync: serviceMetadata?.supportsHistorySync ?? false,
-                supportsTranscriptSync: serviceMetadata?.supportsTranscriptSync ?? false
+                supportsLocalCLI: supportsCompatibleSchema && (serviceMetadata?.supportsLocalCLI ?? false),
+                supportsHistorySync: supportsCompatibleSchema && (serviceMetadata?.supportsHistorySync ?? false),
+                supportsTranscriptSync: supportsCompatibleSchema && (serviceMetadata?.supportsTranscriptSync ?? false)
             )
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
