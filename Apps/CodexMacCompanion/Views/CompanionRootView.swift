@@ -23,6 +23,11 @@ struct CompanionRootView: View {
     @State private var selectedTranscriptSessionID: CodexHistorySession.ID?
     @State private var selectedTaskID: CodexTask.ID?
     @State private var backgroundAgentConfigMessage: String?
+    @State private var isEditingExecutorSettings = false
+    @State private var draftExecutionModeRaw = CodexExecutionMode.dryRun.rawValue
+    @State private var draftCodexPath = CompanionExecutorConfiguration.defaultCodexPath
+    @State private var draftWorkspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
+    @State private var draftSandboxModeRaw = CodexCLISandboxMode.readOnly.rawValue
     @AppStorage("Companion.transcriptImportScope") private var transcriptImportScopeRaw = TranscriptImportScope.recent7Days.rawValue
     @AppStorage("Companion.executionMode") private var executionModeRaw = CodexExecutionMode.dryRun.rawValue
     @AppStorage("Companion.codexPath") private var codexPath = CompanionExecutorConfiguration.defaultCodexPath
@@ -36,6 +41,39 @@ struct CompanionRootView: View {
             workspaceRoot: workspaceRoot,
             sandboxMode: CodexCLISandboxMode(rawValue: sandboxModeRaw) ?? .readOnly
         )
+    }
+
+    private var displayedExecutorModeRaw: String {
+        isEditingExecutorSettings ? draftExecutionModeRaw : executionModeRaw
+    }
+
+    private var displayedExecutorMode: CodexExecutionMode {
+        CodexExecutionMode(rawValue: displayedExecutorModeRaw) ?? .dryRun
+    }
+
+    private var executorModeSelection: Binding<String> {
+        Binding {
+            displayedExecutorModeRaw
+        } set: { newValue in
+            guard isEditingExecutorSettings else { return }
+            draftExecutionModeRaw = newValue
+        }
+    }
+
+    private var executorSandboxSelection: Binding<String> {
+        Binding {
+            isEditingExecutorSettings ? draftSandboxModeRaw : sandboxModeRaw
+        } set: { newValue in
+            guard isEditingExecutorSettings else { return }
+            draftSandboxModeRaw = newValue
+        }
+    }
+
+    private var hasExecutorDraftChanges: Bool {
+        draftExecutionModeRaw != executionModeRaw
+            || draftCodexPath != codexPath
+            || draftWorkspaceRoot != workspaceRoot
+            || draftSandboxModeRaw != sandboxModeRaw
     }
 
     private var supportsLocalCodexCLIRelay: Bool {
@@ -165,16 +203,6 @@ struct CompanionRootView: View {
                 refreshHelperStatus()
             }
         }
-        .onChange(of: executionModeRaw) { _, _ in
-            writeBackgroundAgentConfiguration()
-            restartLocalRelay()
-        }
-        .onChange(of: codexPath) { _, _ in writeBackgroundAgentConfiguration() }
-        .onChange(of: workspaceRoot) { _, _ in writeBackgroundAgentConfiguration() }
-        .onChange(of: sandboxModeRaw) { _, _ in
-            writeBackgroundAgentConfiguration()
-            restartLocalRelay()
-        }
         .confirmationDialog(
             pendingHelperAction?.title ?? "Helper",
             isPresented: helperConfirmationPresented,
@@ -228,27 +256,62 @@ struct CompanionRootView: View {
 
     private var executorSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Executor")
-                .font(.headline)
+            HStack(spacing: 10) {
+                Text("Executor")
+                    .font(.headline)
 
-            Picker("Mode", selection: $executionModeRaw) {
+                Spacer()
+
+                if isEditingExecutorSettings {
+                    Button(action: resetExecutorDraftToDefaults) {
+                        Label("Reset to Default", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button(action: cancelExecutorSettingsEditing) {
+                        Label("Cancel", systemImage: "xmark")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button(action: saveExecutorSettings) {
+                        Label("Save", systemImage: "checkmark")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!hasExecutorDraftChanges)
+                } else {
+                    Button(action: beginExecutorSettingsEditing) {
+                        Label("Edit", systemImage: "pencil")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            Picker("Mode", selection: executorModeSelection) {
                 ForEach(CodexExecutionMode.allCases) { mode in
                     Text(mode.title).tag(mode.rawValue)
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(!isEditingExecutorSettings)
 
-            if executorConfiguration.executionMode == .codexCLI {
+            if displayedExecutorMode == .codexCLI {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Codex path", text: $codexPath)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Workspace root", text: $workspaceRoot)
-                        .textFieldStyle(.roundedBorder)
-                    Picker("Sandbox", selection: $sandboxModeRaw) {
+                    if isEditingExecutorSettings {
+                        TextField("Codex path", text: $draftCodexPath)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Workspace root", text: $draftWorkspaceRoot)
+                            .textFieldStyle(.roundedBorder)
+                    } else {
+                        ExecutorSettingValueRow(title: "Codex path", value: codexPath)
+                        ExecutorSettingValueRow(title: "Workspace root", value: workspaceRoot)
+                    }
+
+                    Picker("Sandbox", selection: executorSandboxSelection) {
                         ForEach(CodexCLISandboxMode.allCases) { sandboxMode in
                             Text(sandboxMode.title).tag(sandboxMode.rawValue)
                         }
                     }
+                    .disabled(!isEditingExecutorSettings)
                 }
             } else {
                 Text("Dry Run is safest for relay testing. It never launches shell commands or writes files.")
@@ -399,6 +462,36 @@ struct CompanionRootView: View {
                 .foregroundStyle(.secondary)
         }
         .companionPanel()
+    }
+
+    private func beginExecutorSettingsEditing() {
+        draftExecutionModeRaw = executionModeRaw
+        draftCodexPath = codexPath
+        draftWorkspaceRoot = workspaceRoot
+        draftSandboxModeRaw = sandboxModeRaw
+        isEditingExecutorSettings = true
+    }
+
+    private func cancelExecutorSettingsEditing() {
+        beginExecutorSettingsEditing()
+        isEditingExecutorSettings = false
+    }
+
+    private func resetExecutorDraftToDefaults() {
+        draftExecutionModeRaw = CodexExecutionMode.dryRun.rawValue
+        draftCodexPath = CompanionExecutorConfiguration.defaultCodexPath
+        draftWorkspaceRoot = CompanionExecutorConfiguration.defaultWorkspaceRoot
+        draftSandboxModeRaw = CodexCLISandboxMode.readOnly.rawValue
+    }
+
+    private func saveExecutorSettings() {
+        executionModeRaw = draftExecutionModeRaw
+        codexPath = draftCodexPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        workspaceRoot = draftWorkspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        sandboxModeRaw = draftSandboxModeRaw
+        isEditingExecutorSettings = false
+        writeBackgroundAgentConfiguration()
+        restartLocalRelay()
     }
 
     private func writeBackgroundAgentConfiguration() {
@@ -1778,6 +1871,29 @@ struct CompanionRootView: View {
     }
 }
 
+private struct ExecutorSettingValueRow: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value.isEmpty ? "Default not set" : value)
+                .font(.caption.monospaced())
+                .foregroundStyle(value.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
 private struct TaskActivityDisplay: Identifiable {
     let id: String
     let kind: TaskEventKind
@@ -1900,7 +2016,7 @@ private struct CompanionTaskActivityView: View {
     private static let recentActivityLimit = 8
     let task: CodexTask
     let events: [CodexTaskEvent]
-    @State private var isActivityExpanded = true
+    @State private var isActivityExpanded = false
     @State private var showsAllActivity = false
     @State private var expandedActivityIDs: Set<TaskActivityDisplay.ID> = []
 
@@ -1944,40 +2060,38 @@ private struct CompanionTaskActivityView: View {
         }
         .animation(.default, value: isActivityExpanded)
         .onChange(of: task.id) {
-            isActivityExpanded = true
+            isActivityExpanded = false
             showsAllActivity = false
             expandedActivityIDs.removeAll()
         }
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button {
-                isActivityExpanded.toggle()
-            } label: {
+        Button(action: toggleActivitySection) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: isActivityExpanded ? "chevron.down.circle.fill" : "chevron.right.circle.fill")
                     .imageScale(.medium)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help(isActivityExpanded ? "Collapse task activity" : "Expand task activity")
-            .accessibilityLabel(isActivityExpanded ? "Collapse task activity" : "Expand task activity")
+                    .foregroundStyle(.secondary)
 
-            Label("Task Activity", systemImage: "waveform.path.ecg")
-                .font(.subheadline.weight(.semibold))
+                Label("Task Activity", systemImage: "waveform.path.ecg")
+                    .font(.subheadline.weight(.semibold))
 
-            if !events.isEmpty {
-                Text(activityCountText)
-                    .font(.caption)
+                if !events.isEmpty {
+                    Text(activityCountText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Text(task.id)
+                    .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
             }
-
-            Spacer()
-
-            Text(task.id)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
         }
+        .buttonStyle(.plain)
+        .help(isActivityExpanded ? "Collapse task activity" : "Expand task activity")
+        .accessibilityLabel(isActivityExpanded ? "Collapse task activity" : "Expand task activity")
     }
 
     private var expandedContent: some View {
@@ -2062,6 +2176,12 @@ private struct CompanionTaskActivityView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggleActivitySection)
+    }
+
+    private func toggleActivitySection() {
+        isActivityExpanded.toggle()
     }
 
     private func toggleActivityExpansion(_ activityID: TaskActivityDisplay.ID) {
@@ -2078,8 +2198,8 @@ private struct CompanionTaskActivityRow: View {
     let isExpanded: Bool
     let onToggleExpanded: () -> Void
 
-    private var isLong: Bool {
-        activity.message.count > 420 || activity.message.split(separator: "\n", omittingEmptySubsequences: false).count > 8
+    private var isCollapsible: Bool {
+        activity.message.count > 180 || activity.message.contains("\n")
     }
 
     var body: some View {
@@ -2091,7 +2211,7 @@ private struct CompanionTaskActivityRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(activity.message)
                     .font(.caption)
-                    .lineLimit(isExpanded || !isLong ? nil : 6)
+                    .lineLimit(isExpanded || !isCollapsible ? nil : 2)
                     .textSelection(.enabled)
 
                 HStack(spacing: 6) {
@@ -2099,15 +2219,23 @@ private struct CompanionTaskActivityRow: View {
                     if activity.isSynthetic {
                         Text("from task status")
                     }
-                    if isLong {
-                        Button(isExpanded ? "Show less" : "Show full output") {
+                    if isCollapsible {
+                        Button {
                             onToggleExpanded()
+                        } label: {
+                            Label(isExpanded ? "Collapse output" : "Expand output", systemImage: isExpanded ? "chevron.up" : "chevron.down")
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isCollapsible && !isExpanded {
+                onToggleExpanded()
             }
         }
     }

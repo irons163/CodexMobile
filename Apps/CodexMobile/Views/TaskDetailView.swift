@@ -478,7 +478,7 @@ private struct TimelineEventCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var isLong: Bool {
-        event.message.count > 360 || event.message.split(separator: "\n").count > 8
+        event.message.count > 180 || event.message.contains("\n")
     }
 
     var body: some View {
@@ -532,6 +532,12 @@ private struct TimelineEventCard: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(MobileTheme.hairline(colorScheme))
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isLong && !isExpanded {
+                    onToggleExpanded()
+                }
+            }
         }
     }
 
@@ -541,7 +547,7 @@ private struct TimelineEventCard: View {
             Text(event.message)
                 .font(.system(size: 13, weight: .regular, design: .monospaced))
                 .lineSpacing(3)
-                .lineLimit(isExpanded || !isLong ? nil : 8)
+                .lineLimit(isExpanded || !isLong ? nil : 2)
                 .textSelection(.enabled)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -550,7 +556,7 @@ private struct TimelineEventCard: View {
             Text(event.message)
                 .font(.subheadline)
                 .lineSpacing(2)
-                .lineLimit(isExpanded || !isLong ? nil : 4)
+                .lineLimit(isExpanded || !isLong ? nil : 2)
                 .textSelection(.enabled)
         }
     }
@@ -642,12 +648,12 @@ extension TaskDetailView {
         return CodexApproval(
             id: "sample-approval",
             taskID: "sample-task",
-            command: "Run `codex exec` at /opt/homebrew/bin/codex in /Users/phil/Documents/CodexMobile using Read Only sandbox.",
+            command: "Run `codex exec` at /opt/homebrew/bin/codex in /Users/example/Documents/CodexMobile using Read Only sandbox.",
             riskLevel: "medium",
             status: .approved,
             executionMode: .codexCLI,
             codexPath: "/opt/homebrew/bin/codex",
-            workspaceRoot: "/Users/phil/Documents/CodexMobile",
+            workspaceRoot: "/Users/example/Documents/CodexMobile",
             sandboxMode: .readOnly,
             createdAt: now.addingTimeInterval(-160),
             updatedAt: now.addingTimeInterval(-120)
@@ -688,7 +694,7 @@ extension TaskDetailView {
                 kind: .log,
                 message: """
                 Starting codex exec
-                workdir: /Users/phil/Documents/CodexMobile
+                workdir: /Users/example/Documents/CodexMobile
                 model: gpt-5.5
                 provider: openai
                 approval: never
